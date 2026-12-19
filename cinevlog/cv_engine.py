@@ -85,17 +85,32 @@ def select_best_subwindows(
         frame = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 3))
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
 
-        # 1. Sky / ceiling / motion-blur check
+        # 1. Sky / ceiling / dark-pocket / motion-blur check
         upper = gray[: int(h * 0.6), :]
         upper_lap = cv2.Laplacian(upper, cv2.CV_64F).var()
         upper_bright = float(np.mean(upper))
+        mean_bright = float(np.mean(gray))
         full_lap = cv2.Laplacian(gray, cv2.CV_64F).var()
 
         sky_penalty = 0.0
-        if upper_bright > 200 and upper_lap < 80:
+        if upper_bright > 205 and upper_lap < 75:
             sky_penalty = 50.0
-        elif full_lap < 40:
+        elif mean_bright < 26.0:
+            # Inside pocket, lens cap, or pitch-black ground shot
+            sky_penalty = 48.0
+        elif full_lap < 38:
             sky_penalty = 40.0
+
+        # Colorful travel scene bonus (ocean blue, greenery, sunset gold, food)
+        b_ch, g_ch, r_ch = (
+            frame[:, :, 0].astype(np.float32),
+            frame[:, :, 1].astype(np.float32),
+            frame[:, :, 2].astype(np.float32),
+        )
+        rg = r_ch - g_ch
+        yb = 0.5 * (r_ch + g_ch) - b_ch
+        colorfulness = float(np.sqrt(np.var(rg) + np.var(yb)) + 0.3 * np.sqrt(np.mean(rg) ** 2 + np.mean(yb) ** 2))
+        color_bonus = min(14.0, colorfulness / 6.5)
 
         # 2. Lucas-Kanade Optical Flow camera shake & jitter check
         motion_mag = 0.0
@@ -119,8 +134,10 @@ def select_best_subwindows(
         prev_gray = gray
 
         shake_penalty = max(0.0, (motion_mag - 9.0) * 4.0) + rot_jitter * 3.0
-        texture_bonus = min(30.0, full_lap / 15.0)
-        frame_score = 100.0 + texture_bonus - shake_penalty - sky_penalty
+        # Reward gentle, steady gimbal/walking camera movement over completely dead or jerky frames
+        smooth_motion_bonus = 6.0 if (1.2 <= motion_mag <= 7.5 and rot_jitter < 2.8) else 0.0
+        texture_bonus = min(28.0, full_lap / 15.0)
+        frame_score = 100.0 + texture_bonus + color_bonus + smooth_motion_bonus - shake_penalty - sky_penalty
         sec_scores.append(frame_score)
 
     if proc.stdout is not None:

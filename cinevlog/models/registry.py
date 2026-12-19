@@ -72,7 +72,7 @@ LOCAL_VS_CLOUD_GUIDE: List[Dict[str, str]] = [
     },
     {
         "stage": "4. 背景配乐 (BGM - 节拍卡点音乐)",
-        "local": "本地合成: --bgm-backend procedural (内置0MB无版权 120BPM/96BPM) 或 --bgm-backend baocut-yue2 (本地 YuE2-3B 大模型)",
+        "local": "本地合成: --bgm-backend procedural (内置0MB无版权 108BPM木吉他民谣 / 120BPM海岛轻快 / 96BPM电钢Lo-Fi) 或 --bgm-backend baocut-yue2",
         "cloud": "外部/云音乐: 在 edl.json 中填写 \"bgm_wav\": \"./你的音乐文件.wav\" (可接入任意 Suno / Udio 导出的音频)",
     },
 ]
@@ -180,7 +180,7 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
     # --- Music / BGM Generation ---
     {
         "id": "procedural-numpy-synth",
-        "name": "CineVlog Procedural BGM Synthesizer (120BPM Tropical / 96BPM Lo-Fi)",
+        "name": "CineVlog Procedural BGM Synthesizer (108BPM Acoustic / 120BPM Tropical / 96BPM Lo-Fi)",
         "capability": "music",
         "provider": "builtin",
         "upstream": "Built-in pure NumPy DSP engine (cinevlog.bgm)",
@@ -188,7 +188,7 @@ MODEL_CATALOG: List[Dict[str, Any]] = [
         "license": "MIT",
         "commercial_use": True,
         "install_cmd": "Built-in (no extra install)",
-        "notes": "100% royalty-free, exact beat-grid locked BGM with sidechain pumping envelope.",
+        "notes": "100% royalty-free, exact beat-grid locked BGM (Acoustic Guitar Folk, Tropical House, Lo-Fi Rhodes).",
     },
     {
         "id": "yue2-3b@audio-cpp-q8",

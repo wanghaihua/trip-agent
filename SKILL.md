@@ -27,7 +27,9 @@ When the user hands you a folder of raw unannotated videos and says *"just edit 
 
 ```bash
 # Uses local Ollama (qwen2.5vl:7b) or VISION_API_KEY + TTS if available, or `--mode broll` for 0-model offline beat-cut:
-cinevlog auto --footage <RAW_VIDEO_DIR> --workspace <PROJECT_DIR> --out <PROJECT_DIR>/output/Auto_Vlog.mp4 --title "旅途漫游记"
+# Add `--day all` for multi-day trip compilation, `--aspect 9:16` for Xiaohongshu/Douyin vertical share,
+# `--vibe film|summer|sunset|cinema|clean`, and `--bgm-style acoustic_108bpm|tropical_120bpm|lofi_96bpm`:
+cinevlog auto --footage <RAW_VIDEO_DIR> --workspace <PROJECT_DIR> --out <PROJECT_DIR>/output/Auto_Vlog.mp4 --title "旅途漫游记" --vibe film --bgm-style acoustic_108bpm
 ```
 
 If you (the AI Agent) have built-in multimodal image viewing (`read_file` on extracted frames), you can also inspect keyframes directly after `cinevlog scan` + `cinevlog analyze`, author a rich bespoke `<PROJECT_DIR>/edl.json` yourself, and run `cinevlog render` — zero external Vision API key required!
@@ -74,8 +76,9 @@ Follow these editorial principles when authoring `<PROJECT_DIR>/edl.json` (see `
 3. **Editorial Magazine Typography**:
    - `"tag"`: `"HH:MM AM · 地标名称"` (renders top-left with amber accent bar and GPS/project prefix `geo_prefix`).
    - `"sub"` & `"en"`: Concise Chinese line + idiomatic English documentary subtitle.
-   - `"chap"`: `["中文大标题", "English Chapter Title", "CHAPTER 01 // ACT"]` at the first shot of each narrative act (3–6 chapters per episode).
-   - Use `"flash": true` sparingly on chapter transitions or beat drops only.
+   - `"chap"`: `["中文大标题", "English Chapter Title", "CHAPTER 01 // ACT"]` at the first shot of each narrative act (3–6 chapters per episode, ideally aligned with Morning / Afternoon / Golden Hour / Nightfall).
+   - Use `"flash": true` sparingly on chapter transitions only (renders a gentle warm film-burn glow).
+   - Set `"vibe": "film"` (`"film"` | `"summer"` | `"sunset"` | `"cinema"` | `"clean"`), `"aspect": "16:9"` (or `"9:16"` for portrait sharing), `"keep_audio": true` on shots with great live ambient/dialogue sound, and `"drift": "in"` / `"out"` for subtle Ken Burns camera breathing.
 
 ### Stage 4: Generate 16:9 Editorial Magazine Cover
 

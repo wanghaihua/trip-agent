@@ -141,14 +141,14 @@ def cmd_tts(args: argparse.Namespace) -> None:
 
 def cmd_cover(args: argparse.Namespace) -> None:
     raw_tmp = args.out + ".raw.jpg"
-    bg = extract_hd_frame(args.video, args.sec, raw_tmp)
+    bg = extract_hd_frame(args.video, args.sec, raw_tmp, aspect=args.aspect)
     if args.style == "triptych":
         raw_2 = args.out + ".raw2.jpg"
         raw_3 = args.out + ".raw3.jpg"
         v2 = args.video2 or args.video
         v3 = args.video3 or args.video
-        im2 = extract_hd_frame(v2, args.sec2 if args.sec2 is not None else args.sec + 1.0, raw_2)
-        im3 = extract_hd_frame(v3, args.sec3 if args.sec3 is not None else args.sec + 2.0, raw_3)
+        im2 = extract_hd_frame(v2, args.sec2 if args.sec2 is not None else args.sec + 1.0, raw_2, aspect=args.aspect)
+        im3 = extract_hd_frame(v3, args.sec3 if args.sec3 is not None else args.sec + 2.0, raw_3, aspect=args.aspect)
         build_triptych_cover(
             img_left=bg,
             img_top_right=im2,
@@ -158,6 +158,8 @@ def cmd_cover(args: argparse.Namespace) -> None:
             main_title=args.title,
             sub_hook=args.subtitle,
             en_hook=args.en_hook,
+            aspect=args.aspect,
+            vibe=args.vibe,
         )
         for tf in (raw_2, raw_3):
             if os.path.exists(tf):
@@ -171,10 +173,19 @@ def cmd_cover(args: argparse.Namespace) -> None:
             main_title=args.title,
             sub_hook=args.subtitle,
             en_hook=args.en_hook,
+            aspect=args.aspect,
+            vibe=args.vibe,
         )
     if os.path.exists(raw_tmp):
         os.remove(raw_tmp)
-    print(f"[Cover] Generated {args.style} cover -> {args.out}")
+    print(f"[Cover] Generated {args.style} ({args.aspect}, vibe={args.vibe}) cover -> {args.out}")
+
+
+def _parse_day_arg(raw_day: str):
+    val = str(raw_day).strip().lower()
+    if val in ("all", "0", "*", "trip"):
+        return "all"
+    return int(val)
 
 
 def cmd_auto(args: argparse.Namespace) -> None:
@@ -182,7 +193,7 @@ def cmd_auto(args: argparse.Namespace) -> None:
         footage_dir=args.footage,
         workspace_dir=args.workspace,
         out_mp4=args.out,
-        day=args.day,
+        day=_parse_day_arg(args.day),
         mode=args.mode,
         bpm=args.bpm,
         bgm_style=args.bgm_style,
@@ -193,12 +204,19 @@ def cmd_auto(args: argparse.Namespace) -> None:
         geo_prefix=args.geo_prefix,
         tts_backend=args.tts_backend,
         bgm_backend=args.bgm_backend,
+        vibe=args.vibe,
+        aspect=args.aspect,
+        reuse_roadmap=args.reuse_roadmap,
     )
 
 
 def cmd_render(args: argparse.Namespace) -> None:
     with open(args.edl, "r", encoding="utf-8") as f:
         edl_data = json.load(f)
+    if args.vibe:
+        edl_data["vibe"] = args.vibe
+    if args.aspect:
+        edl_data["aspect"] = args.aspect
 
     render_edl_project(
         edl_data=edl_data,
@@ -260,9 +278,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_bgm = sub.add_parser("bgm", help="Generate royalty-free procedural or local AI background music")
     p_bgm.add_argument("--out", required=True, help="Output WAV path")
     p_bgm.add_argument("--duration", type=float, default=90.0, help="Duration in seconds")
-    p_bgm.add_argument("--style", default="tropical_120bpm", choices=["tropical_120bpm", "lofi_96bpm"])
+    p_bgm.add_argument(
+        "--style",
+        default="acoustic_108bpm",
+        choices=["acoustic_108bpm", "tropical_120bpm", "lofi_96bpm"],
+    )
     p_bgm.add_argument("--backend", default="procedural", choices=["procedural", "baocut-yue2"])
-    p_bgm.add_argument("--prompt", default="upbeat tropical travel vlog instrumental, 120 bpm")
+    p_bgm.add_argument("--prompt", default="sunny acoustic guitar travel vlog instrumental, 108 bpm")
     p_bgm.add_argument("--bpm", type=float, default=None, help="Beat grid BPM; defaults to the selected style")
     p_bgm.set_defaults(func=cmd_bgm)
 
@@ -275,8 +297,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_tts.add_argument("--language", default="zh")
     p_tts.set_defaults(func=cmd_tts)
 
-    p_cov = sub.add_parser("cover", help="Generate a 1920x1080 Magazine or Triptych Vlog cover (standalone)")
+    p_cov = sub.add_parser("cover", help="Generate a 16:9 or 9:16 Magazine / Triptych Vlog cover (standalone)")
     p_cov.add_argument("--style", default="magazine", choices=["magazine", "triptych"], help="Cover layout style")
+    p_cov.add_argument("--aspect", default="16:9", choices=["16:9", "9:16", "4:3"], help="Cover aspect ratio")
+    p_cov.add_argument(
+        "--vibe",
+        default="film",
+        choices=["film", "summer", "sunset", "cinema", "clean"],
+        help="Color toning vibe preset",
+    )
     p_cov.add_argument("--video", required=True, help="Primary source video file")
     p_cov.add_argument("--sec", type=float, default=1.0, help="Timestamp in seconds for primary frame")
     p_cov.add_argument("--video2", default=None, help="Optional 2nd video for triptych top-right panel")
@@ -293,12 +322,28 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_auto = sub.add_parser(
         "auto",
-        help="Zero-annotation one-click Vlog auto-edit directly from a raw video folder",
+        help="One-click Travel Vlog auto-edit from raw video folder or Web Studio roadmap",
     )
-    p_auto.add_argument("--footage", required=True, help="Directory containing unannotated raw MP4/MOV clips")
+    p_auto.add_argument("--footage", required=True, help="Directory containing raw MP4/MOV clips (recursive)")
     p_auto.add_argument("--workspace", default="./auto_workspace", help="Working directory for intermediate files")
     p_auto.add_argument("--out", required=True, help="Final output MP4 path")
-    p_auto.add_argument("--day", type=int, default=1, help="Which shooting day index to edit (default: 1)")
+    p_auto.add_argument(
+        "--day",
+        default="1",
+        help="Which shooting day to edit (e.g. '1', '2', or 'all' for full-trip compilation)",
+    )
+    p_auto.add_argument(
+        "--aspect",
+        default="16:9",
+        choices=["16:9", "9:16", "4:3", "auto"],
+        help="Output aspect ratio ('16:9' landscape, '9:16' Xiaohongshu/Douyin portrait, or 'auto')",
+    )
+    p_auto.add_argument(
+        "--vibe",
+        default="film",
+        choices=["film", "summer", "sunset", "cinema", "clean"],
+        help="Travel color grading vibe preset (default: 'film' warm Kodak/Fuji look)",
+    )
     p_auto.add_argument(
         "--mode",
         default="auto",
@@ -314,9 +359,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_auto.add_argument("--title", default="光影漫游记", help="Episode main title for cover & chapter card")
     p_auto.add_argument("--geo-prefix", default="CINEVLOG 4K", help="Top-left Geo-Stamp prefix")
     p_auto.add_argument("--bpm", type=float, default=None, help="Beat-grid BPM (defaults to the selected music style)")
-    p_auto.add_argument("--bgm-style", default="tropical_120bpm", choices=["tropical_120bpm", "lofi_96bpm"])
+    p_auto.add_argument(
+        "--bgm-style",
+        default="acoustic_108bpm",
+        choices=["acoustic_108bpm", "tropical_120bpm", "lofi_96bpm"],
+        help="Built-in royalty-free soundtrack style (default: 'acoustic_108bpm' indie travel guitar)",
+    )
     p_auto.add_argument("--shot-dur", type=float, default=3.0, help="Base shot duration in seconds")
     p_auto.add_argument("--no-vo", action="store_true", help="Disable TTS voiceover narration (subtitles + BGM only)")
+    p_auto.add_argument(
+        "--reuse-roadmap",
+        action="store_true",
+        help="Reuse existing workspace/roadmap.json annotations & trims without re-scanning",
+    )
     p_auto.add_argument("--tts-backend", default="auto", choices=["auto", "baocut", "edge-tts", "openai"])
     p_auto.add_argument("--bgm-backend", default="procedural", choices=["procedural", "baocut-yue2"])
     p_auto.set_defaults(func=cmd_auto)
@@ -327,6 +382,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_ren.add_argument("--out", required=True, help="Final output MP4 path")
     p_ren.add_argument("--roadmap", default=None, help="Optional roadmap.json to resolve clip IDs")
     p_ren.add_argument("--cover", default=None, help="Optional cover JPG to embed as attached_pic")
+    p_ren.add_argument(
+        "--aspect",
+        default=None,
+        choices=["16:9", "9:16", "4:3"],
+        help="Optional override for output aspect ratio (e.g. export 9:16 vertical from same EDL)",
+    )
+    p_ren.add_argument(
+        "--vibe",
+        default=None,
+        choices=["film", "summer", "sunset", "cinema", "clean"],
+        help="Optional override for travel color vibe preset",
+    )
     p_ren.add_argument("--tts-backend", default="auto", choices=["auto", "baocut", "edge-tts", "openai"])
     p_ren.add_argument("--bgm-backend", default="procedural", choices=["procedural", "baocut-yue2"])
     p_ren.set_defaults(func=cmd_render)

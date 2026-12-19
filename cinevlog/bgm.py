@@ -287,6 +287,167 @@ def generate_lofi_vlog_bgm(
     return out_wav
 
 
+def generate_acoustic_folk_bgm(
+    out_wav: str,
+    duration_sec: float = 95.0,
+    sr: int = 44100,
+    bpm: float = 108.0,
+    seed: int = 108,
+) -> str:
+    """
+    Synthesize a sunny, breezy 108 BPM Indie Acoustic Guitar / Travel Share Vlog BGM:
+    - Strummed & fingerpicked acoustic guitar chords (Cadd9 -> G -> Am7 -> Fmaj7) with realistic string stagger
+    - Warm upright bass pulse
+    - Delicate glockenspiel / bell travel melody accents
+    - Gentle cajon & brush shaker groove that leaves plenty of room for conversation and ambient sound
+    """
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav)) or ".", exist_ok=True)
+    n_samples = int(duration_sec * sr)
+    t = np.linspace(0, duration_sec, n_samples, endpoint=False, dtype=np.float32)
+
+    beat_dur = 60.0 / bpm
+    bar_dur = beat_dur * 4.0
+    eighth_dur = beat_dur * 0.5
+
+    # Guitar voicings (low-to-high strings) + upright bass root
+    chords = [
+        ([130.81, 196.00, 261.63, 293.66, 392.00], 65.41),   # Cadd9, Bass C2
+        ([98.00, 146.83, 196.00, 293.66, 392.00], 98.00),    # G,     Bass G2
+        ([110.00, 164.81, 220.00, 261.63, 392.00], 110.00),  # Am7,   Bass A2
+        ([87.31, 130.81, 174.61, 220.00, 329.63], 87.31),    # Fmaj7, Bass F2
+    ]
+    bell_hooks = [
+        [(0.0, 523.25), (1.5, 587.33), (2.5, 659.25), (3.5, 587.33)],
+        [(0.0, 587.33), (1.5, 659.25), (2.5, 783.99), (3.0, 659.25)],
+        [(0.0, 523.25), (1.5, 659.25), (2.5, 587.33), (3.5, 523.25)],
+        [(0.0, 440.00), (1.0, 523.25), (2.0, 587.33), (3.0, 659.25)],
+    ]
+    # Folk strumming pattern over 8 eighth-note slots: (slot_idx, velocity, direction)
+    strum_pattern = [
+        (0, 1.00, 1),   # Beat 1: Down
+        (2, 0.78, 1),   # Beat 2: Down
+        (3, 0.62, -1),  # Beat 2&: Up
+        (5, 0.74, -1),  # Beat 3&: Up
+        (6, 0.82, 1),   # Beat 4: Down
+        (7, 0.58, -1),  # Beat 4&: Up
+    ]
+
+    left = np.zeros(n_samples, dtype=np.float32)
+    right = np.zeros(n_samples, dtype=np.float32)
+    n_bars = int(np.ceil(duration_sec / bar_dur))
+    rng = np.random.default_rng(seed)
+
+    def _pluck_note(freq: float, length: int, vel: float, detune: float = 1.0) -> np.ndarray:
+        nt = np.arange(length, dtype=np.float32) / sr
+        f0 = freq * detune
+        attack = 1.0 - np.exp(-nt * 260.0)
+        sig = (
+            0.58 * np.sin(2 * np.pi * f0 * nt) * np.exp(-nt * 2.6)
+            + 0.26 * np.sin(2 * np.pi * (f0 * 2.0) * nt) * np.exp(-nt * 5.2)
+            + 0.12 * np.sin(2 * np.pi * (f0 * 3.0) * nt) * np.exp(-nt * 8.5)
+            + 0.05 * np.sin(2 * np.pi * (f0 * 4.0) * nt) * np.exp(-nt * 13.0)
+        )
+        return (vel * sig * attack).astype(np.float32)
+
+    for bar in range(n_bars):
+        b_start = int(bar * bar_dur * sr)
+        b_end = min(n_samples, int((bar + 1) * bar_dur * sr))
+        if b_end <= b_start:
+            break
+
+        strings, bass_freq = chords[bar % 4]
+        bells = bell_hooks[bar % 4]
+
+        # 1. Double-tracked Acoustic Guitar Strumming
+        for slot, vel, direction in strum_pattern:
+            ordered_strings = strings if direction > 0 else list(reversed(strings))
+            ring_dur = beat_dur * (1.45 if slot in (0, 2, 5) else 0.9)
+            for s_i, s_freq in enumerate(ordered_strings):
+                stagger = s_i * 0.014
+                s0 = b_start + int((slot * eighth_dur + stagger) * sr)
+                s1 = min(n_samples, s0 + int(ring_dur * sr))
+                if s1 > s0:
+                    note_l = _pluck_note(s_freq, s1 - s0, vel * 0.15, detune=0.999)
+                    note_r = _pluck_note(s_freq, s1 - s0, vel * 0.15, detune=1.001)
+                    left[s0:s1] += note_l * 1.08
+                    right[s0:s1] += note_r * 0.94
+
+        # 2. Warm Upright Acoustic Bass (beats 1, 2.5, 3)
+        for b_off, b_len_beats, b_amp in ((0.0, 1.4, 0.30), (1.5, 0.45, 0.18), (2.0, 1.8, 0.28)):
+            s0 = b_start + int(b_off * beat_dur * sr)
+            s1 = min(n_samples, s0 + int(b_len_beats * beat_dur * sr))
+            if s1 > s0:
+                nt = np.arange(s1 - s0, dtype=np.float32) / sr
+                b_env = np.exp(-nt * 2.8) * (1.0 - np.exp(-nt * 75.0))
+                bass = b_amp * (
+                    np.sin(2 * np.pi * bass_freq * nt)
+                    + 0.22 * np.sin(2 * np.pi * (bass_freq * 2.0) * nt) * np.exp(-nt * 5.0)
+                ) * b_env
+                left[s0:s1] += bass
+                right[s0:s1] += bass
+
+        # 3. Delicate Travel Bell / Piano Sparkle Accents
+        for beat_off, bf in bells:
+            s0 = b_start + int(beat_off * beat_dur * sr)
+            s1 = min(n_samples, s0 + int(beat_dur * 1.2 * sr))
+            if s1 > s0:
+                nt = np.arange(s1 - s0, dtype=np.float32) / sr
+                bell_env = np.exp(-nt * 5.2) * (1.0 - np.exp(-nt * 180.0))
+                bell = 0.085 * (
+                    np.sin(2 * np.pi * bf * nt)
+                    + 0.22 * np.sin(2 * np.pi * (bf * 2.0) * nt) * np.exp(-nt * 14.0)
+                ) * bell_env
+                pan = 0.38 if int(beat_off * 2) % 2 == 0 else 0.62
+                left[s0:s1] += bell * pan
+                right[s0:s1] += bell * (1.0 - pan)
+
+        # 4. Gentle Cajon Low Thump & Soft Rim/Brush on beats 2 & 4
+        for k_beat in (0.0, 2.0, 2.5):
+            s0 = b_start + int(k_beat * beat_dur * sr)
+            s1 = min(n_samples, s0 + int(0.15 * sr))
+            if s1 > s0:
+                nt = np.arange(s1 - s0, dtype=np.float32) / sr
+                freq_sweep = 56.0 + 68.0 * np.exp(-nt * 36.0)
+                phase = 2 * np.pi * np.cumsum(freq_sweep) / sr
+                amp = 0.30 if k_beat in (0.0, 2.0) else 0.18
+                cajon = amp * np.sin(phase) * np.exp(-nt * 18.0)
+                left[s0:s1] += cajon
+                right[s0:s1] += cajon
+
+        for sn_beat in (1.0, 3.0):
+            s0 = b_start + int(sn_beat * beat_dur * sr)
+            s1 = min(n_samples, s0 + int(0.10 * sr))
+            if s1 > s0:
+                nt = np.arange(s1 - s0, dtype=np.float32) / sr
+                noise = np.diff(rng.normal(0, 1, s1 - s0).astype(np.float32), prepend=0)
+                wood = 0.08 * np.sin(2 * np.pi * 420.0 * nt) * np.exp(-nt * 55.0)
+                brush = 0.09 * noise * np.exp(-nt * 34.0) + wood
+                left[s0:s1] += brush * 0.92
+                right[s0:s1] += brush * 1.08
+
+        # 5. Soft 8th-note Shaker
+        for sh_i in range(8):
+            s0 = b_start + int(sh_i * eighth_dur * sr)
+            s1 = min(n_samples, s0 + int(0.04 * sr))
+            if s1 > s0:
+                nt = np.arange(s1 - s0, dtype=np.float32) / sr
+                sh_noise = np.diff(rng.normal(0, 1, s1 - s0).astype(np.float32), prepend=0)
+                amp = 0.032 if sh_i % 2 == 1 else 0.018
+                shaker = amp * sh_noise * np.exp(-nt * 75.0)
+                left[s0:s1] += shaker * 1.12
+                right[s0:s1] += shaker * 0.88
+
+    fade_in = np.minimum(1.0, t / min(1.2, max(0.1, duration_sec * 0.15))).astype(np.float32)
+    fade_out = np.minimum(1.0, (duration_sec - t) / min(2.4, max(0.2, duration_sec * 0.2))).astype(np.float32)
+    env_master = fade_in * fade_out
+
+    left = np.tanh(left * 1.25) * env_master * 0.90
+    right = np.tanh(right * 1.25) * env_master * 0.90
+
+    _write_stereo_wav(out_wav, left, right, sr)
+    return out_wav
+
+
 def _write_stereo_wav(out_wav: str, left: np.ndarray, right: np.ndarray, sr: int) -> None:
     n_samples = len(left)
     stereo = np.empty((n_samples * 2,), dtype=np.int16)

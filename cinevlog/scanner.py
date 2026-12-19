@@ -1,9 +1,10 @@
 """
 Universal Raw Footage Scanner & Day-by-Day Storyboard Initializer.
-Supports DJI (Osmo Pocket / Action / Mavic), GoPro, Insta360, iPhone, and generic MP4/MOV clips:
-- Extracts shooting date & time from filename patterns or ffprobe metadata / filesystem mtime
+Supports DJI (Osmo Pocket / Action / Mavic), GoPro, Insta360, iPhone, WeChat saved clips, and nested folders:
+- Recursively scans subdirectories (safely skipping workspace/cache/hidden folders)
+- Extracts shooting date, time & orientation (16:9 vs 9:16) from filename patterns, WeChat epoch ms, or ffprobe
 - Generates 480p JPEG thumbnails via FFmpeg
-- Outputs a structured `roadmap.json` ready for the Web Storyboard Studio or AI Agent editing.
+- Outputs & incrementally updates `roadmap.json` while preserving user notes, stars, live-audio flags & clip IDs.
 """
 
 from datetime import datetime
@@ -17,24 +18,32 @@ import tempfile
 from typing import Any, Dict, List, Optional, Tuple
 
 
-VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv"}
+VIDEO_EXTS = {".mp4", ".mov", ".m4v", ".mkv", ".mts", ".webm", ".3gp"}
+SKIP_DIR_NAMES = {
+    ".git", ".venv", "venv", "__pycache__", "node_modules",
+    "thumbs", "_temp_render", "_vo_cache", "output", "output_demo",
+}
 
 FILENAME_PATTERNS = [
     # DJI: DJI_20261030112101_0775_D.MP4
     re.compile(r"DJI_(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})_(\d+)"),
-    # Android / Action Cam: VID_20261030_112101.mp4 or PXL_20261030_112101
-    re.compile(r"(?:VID|PXL|IMG|MOV)_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})"),
-    # Generic 14-digit timestamp: 20261030112101
-    re.compile(r"(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})"),
+    # Android / Action Cam / Pixel / iPhone export: VID_20261030_112101.mp4
+    re.compile(r"(?:VID|PXL|IMG|MOV|RPReplay)_(\d{4})(\d{2})(\d{2})[_-](\d{2})(\d{2})(\d{2})"),
+    # Generic 14-digit timestamp: 20261030112101 (year 2000-2039)
+    re.compile(r"(20[0-3]\d)(0[1-9]|1[0-2])([0-2]\d|3[01])([01]\d|2[0-3])([0-5]\d)([0-5]\d)"),
 ]
 
+WECHAT_EPOCH_MS_PATTERN = re.compile(r"(?:mmexport|wx_camera_)(\d{13})")
 
-def probe_video_meta(filepath: str) -> Tuple[float, Optional[str]]:
-    """Return (duration_sec, creation_time_iso) via ffprobe."""
+
+def probe_video_meta(filepath: str) -> Tuple[float, Optional[str], int, int]:
+    """Return (duration_sec, creation_time_iso, display_width, display_height) via ffprobe."""
     cmd = [
         "ffprobe", "-v", "error",
         "-print_format", "json",
         "-show_format",
+        "-show_streams",
+        "-select_streams", "v:0",
         filepath,
     ]
     try:
@@ -43,7 +52,31 @@ def probe_video_meta(filepath: str) -> Tuple[float, Optional[str]]:
         fmt = data.get("format", {})
         dur = round(float(fmt.get("duration", 0.0)), 1)
         ctime = fmt.get("tags", {}).get("creation_time")
-        return dur, ctime
+
+        width, height = 1920, 1080
+        streams = data.get("streams", [])
+        if streams:
+            st = streams[0]
+            w = int(st.get("width") or 1920)
+            h = int(st.get("height") or 1080)
+            rot = 0
+            tag_rot = st.get("tags", {}).get("rotate")
+            if tag_rot is not None:
+                try:
+                    rot = abs(int(float(tag_rot)))
+                except (ValueError, TypeError):
+                    rot = 0
+            for sd in st.get("side_data_list", []):
+                if "rotation" in sd:
+                    try:
+                        rot = abs(int(float(sd["rotation"])))
+                    except (ValueError, TypeError):
+                        pass
+            if rot in (90, 270):
+                w, h = h, w
+            width, height = w, h
+
+        return dur, ctime, width, height
     except (OSError, subprocess.CalledProcessError, ValueError, TypeError, KeyError) as exc:
         details = getattr(exc, "stderr", b"")
         if isinstance(details, bytes):
@@ -66,10 +99,21 @@ def extract_timestamp_and_id(filepath: str, idx: int, creation_time: Optional[st
             clip_id = f"CLIP_{groups[6]}" if len(groups) >= 7 else f"CLIP_{idx:03d}"
             return date_iso, dt_str, clip_id
 
+    m_wx = WECHAT_EPOCH_MS_PATTERN.search(fname)
+    if m_wx:
+        try:
+            epoch_sec = int(m_wx.group(1)) / 1000.0
+            dt = datetime.fromtimestamp(epoch_sec)
+            return dt.strftime("%Y-%m-%d"), dt.strftime("%Y-%m-%d %H:%M:%S"), f"CLIP_{idx:03d}_WX"
+        except Exception:
+            pass
+
     if creation_time:
         try:
             clean = creation_time.replace("Z", "+00:00")
             dt = datetime.fromisoformat(clean)
+            if dt.tzinfo is not None:
+                dt = dt.astimezone()
             return dt.strftime("%Y-%m-%d"), dt.strftime("%Y-%m-%d %H:%M:%S"), f"CLIP_{idx:03d}_{stem[:10]}"
         except Exception:
             pass
@@ -101,14 +145,54 @@ def make_thumbnail(filepath: str, thumb_dir: str, thumb_name: str, duration: flo
     return ""
 
 
+def _discover_video_files(footage_abs: str, workspace_abs: str) -> List[Tuple[str, str]]:
+    """
+    Recursively discover video files under `footage_abs`, returning sorted `(rel_name, full_path)` pairs.
+    Safely skips workspace internal directories if workspace is nested inside footage_dir.
+    """
+    discovered: List[Tuple[str, str]] = []
+    ws_real = os.path.realpath(workspace_abs)
+    ft_real = os.path.realpath(footage_abs)
+
+    for root, dirs, files in os.walk(footage_abs):
+        root_real = os.path.realpath(root)
+        filtered_dirs = []
+        for d in sorted(dirs):
+            if d.startswith(".") or d in SKIP_DIR_NAMES:
+                continue
+            d_real = os.path.realpath(os.path.join(root, d))
+            if ws_real != ft_real and d_real == ws_real:
+                continue
+            filtered_dirs.append(d)
+        dirs[:] = filtered_dirs
+
+        if ws_real != ft_real and root_real == ws_real:
+            continue
+
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            ext = os.path.splitext(fname)[1].lower()
+            if ext not in VIDEO_EXTS:
+                continue
+            full_path = os.path.join(root, fname)
+            if not os.path.isfile(full_path):
+                continue
+            rel_name = os.path.relpath(full_path, footage_abs).replace("\\", "/")
+            discovered.append((rel_name, full_path))
+
+    discovered.sort(key=lambda pair: pair[0])
+    return discovered
+
+
 def scan_footage_directory(
     footage_dir: str,
     workspace_dir: str,
     project_name: str = "CineVlog_Project",
 ) -> Dict[str, Any]:
     """
-    Scan `footage_dir` for video clips, group chronologically by shooting date into Day 1..N,
-    generate preview thumbnails in `<workspace_dir>/thumbs`, and write `<workspace_dir>/roadmap.json`.
+    Scan `footage_dir` (including subfolders) for video clips, group chronologically by shooting date
+    into Day 1..N, generate preview thumbnails in `<workspace_dir>/thumbs`, and write `roadmap.json`.
     """
     ffprobe_path = shutil.which("ffprobe")
     ffmpeg_path = shutil.which("ffmpeg")
@@ -137,7 +221,7 @@ def scan_footage_directory(
                 if date_key:
                     old_day_fields[date_key] = {
                         key: day[key]
-                        for key in ("title", "summary", "scenes", "outputVideo")
+                        for key in ("title", "summary", "scenes", "outputVideo", "outputCover")
                         if key in day
                     }
                 for old_clip in day.get("clips", []):
@@ -155,7 +239,7 @@ def scan_footage_directory(
         except (OSError, ValueError, TypeError):
             pass
 
-    files = sorted(os.listdir(footage_abs))
+    discovered_files = _discover_video_files(footage_abs, workspace_abs)
     by_date: Dict[str, List[Dict[str, Any]]] = {}
     used_ids: set[str] = set()
 
@@ -174,23 +258,20 @@ def scan_footage_directory(
         return unique
 
     clip_counter = 1
-    for fname in files:
-        ext = os.path.splitext(fname)[1].lower()
-        if ext not in VIDEO_EXTS:
-            continue
-        full_path = os.path.join(footage_abs, fname)
-        if not os.path.isfile(full_path):
-            continue
-
+    for rel_name, full_path in discovered_files:
         size_mb = round(os.path.getsize(full_path) / (1024 * 1024), 1)
         try:
-            dur, ctime = probe_video_meta(full_path)
+            dur, ctime, width, height = probe_video_meta(full_path)
         except RuntimeError as exc:
-            print(f"[Scan] Skipping unreadable video {fname}: {exc}")
+            print(f"[Scan] Skipping unreadable video {rel_name}: {exc}")
             continue
         date_iso, dt_display, short_id = extract_timestamp_and_id(full_path, clip_counter, ctime)
         source_url = full_path.replace("\\", "/")
-        old_clip = old_by_source.get(os.path.normcase(os.path.realpath(full_path))) or old_by_name.get(fname)
+        old_clip = (
+            old_by_source.get(os.path.normcase(os.path.realpath(full_path)))
+            or old_by_name.get(rel_name)
+            or old_by_name.get(os.path.basename(full_path))
+        )
         old_id = old_clip.get("id") if old_clip else None
         if isinstance(old_id, str) and old_id:
             clip_id = unique_id(old_id, full_path, preserve=True)
@@ -202,20 +283,26 @@ def scan_footage_directory(
             thumb_key = hashlib.sha1(os.path.realpath(full_path).encode("utf-8")).hexdigest()[:16]
         thumb_name = f"{thumb_key}_{date_iso}.jpg"
         thumb_url = make_thumbnail(full_path, thumb_dir, thumb_name, dur)
+        default_out = f"{int(dur // 60):02d}:{int(dur % 60):02d}" if dur > 0 else "00:05"
 
         clip_item = {
             "id": clip_id,
-            "fileName": fname,
+            "fileName": rel_name,
             "sourceFile": source_url,
             "shotTime": dt_display,
             "duration": dur,
+            "width": width,
+            "height": height,
+            "orientation": "portrait" if height > width else "landscape",
             "sizeMB": size_mb,
             "thumb": thumb_url,
             "userDesc": old_clip.get("userDesc", "") if old_clip else "",
             "aiScenePlan": old_clip.get("aiScenePlan", "") if old_clip else "",
             "inPoint": old_clip.get("inPoint", "00:00") if old_clip else "00:00",
-            "outPoint": old_clip.get("outPoint", f"{int(dur // 60):02d}:{int(dur % 60):02d}" if dur > 0 else "00:05") if old_clip else (f"{int(dur // 60):02d}:{int(dur % 60):02d}" if dur > 0 else "00:05"),
+            "outPoint": old_clip.get("outPoint", default_out) if old_clip else default_out,
             "keep": old_clip.get("keep", True) if old_clip else True,
+            "star": bool(old_clip.get("star", False)) if old_clip else False,
+            "keepAudio": bool(old_clip.get("keepAudio", False)) if old_clip else False,
         }
         by_date.setdefault(date_iso, []).append(clip_item)
         clip_counter += 1
@@ -226,8 +313,8 @@ def scan_footage_directory(
         day_item = {
             "day": day_idx,
             "date": date_iso,
-            "title": f"Day {day_idx} · {date_iso} 素材库",
-            "summary": "请为下方实拍片段填写简单描述或出入点，随后交由 AI 或 EDL 渲染器自动成片",
+            "title": f"Day {day_idx} · {date_iso} 旅途素材",
+            "summary": "",
             "clips": day_clips,
             "scenes": [],
         }

@@ -1,21 +1,94 @@
 """
-Cinematic Editorial Typography & Kinetic HUD Renderer:
-- 2.35:1 Anamorphic Widescreen Letterbox Bars + Bottom Soft Gradient Scrim
-- Top-Left Minimalist Editorial Geo-Stamp (Warm Gold Accent Bar + Tracked Metadata + Serif Location)
-- Netflix / Documentary Bilingual Tracked Subtitles with Optical Drop Shadow
-- Center Magazine Poster Chapter Title Cards with Smooth Float-Up Entrance
-- Beat-Accurate White Flash & Spring Zoom Punch-In Effects
+Cinematic Editorial Typography, Travel Vibe Color Grading & Kinetic HUD Renderer:
+- Landscape (16:9), Portrait (9:16 Xiaohongshu/Douyin/Reels), and Classic (4:3) responsive layouts
+- Frosted-glass blurred ambient backdrop for mixed vertical/horizontal travel clips
+- Travel Color Vibe Presets ('film', 'summer', 'sunset', 'cinema', 'clean')
+- Multi-line auto-wrapping bilingual documentary subtitles & chapter cards
+- Gentle Ken Burns micro-drift, warm golden film flash & spring zoom punch-in
 """
 
 import math
 import os
 import subprocess
-from typing import Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
 from .cv_engine import compute_stabilization_corrections, warp_stabilized_frame
 from .fonts import load_editorial_font
+
+
+VIBE_PRESETS: Dict[str, Dict[str, str]] = {
+    "film": {
+        "label": "胶片暖阳 (Kodak/Fuji Warm Film)",
+        "ffmpeg": (
+            "eq=saturation=1.08:contrast=1.03:brightness=0.015:gamma=1.04,"
+            "colorbalance=rs=0.03:gs=0.01:bs=-0.03:rm=0.04:gm=0.01:bm=-0.03:rh=0.06:gh=0.03:bh=-0.05,"
+            "vignette=PI/7"
+        ),
+    },
+    "summer": {
+        "label": "夏日清透 (Airy Coastal & Street)",
+        "ffmpeg": (
+            "eq=saturation=1.16:contrast=1.03:brightness=0.025:gamma=1.05,"
+            "colorbalance=rs=-0.02:gs=0.02:bs=0.04:rm=-0.01:gm=0.02:bm=0.03:rh=0.02:gh=0.03:bh=0.04"
+        ),
+    },
+    "sunset": {
+        "label": "落日余晖 (Golden Hour Amber)",
+        "ffmpeg": (
+            "eq=saturation=1.15:contrast=1.05:brightness=0.01:gamma=1.02,"
+            "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.07:gm=0.02:bm=-0.06:rh=0.08:gh=0.04:bh=-0.06,"
+            "vignette=PI/6"
+        ),
+    },
+    "cinema": {
+        "label": "电影质感 (Modern Travel Cinema)",
+        "ffmpeg": (
+            "eq=saturation=1.11:contrast=1.04:brightness=0.01,"
+            "colorbalance=rs=0.02:bs=-0.02:rh=0.03:bh=-0.02"
+        ),
+    },
+    "clean": {
+        "label": "原片直出 (Clean Natural)",
+        "ffmpeg": "eq=saturation=1.02:contrast=1.01",
+    },
+}
+
+
+def get_vibe_filter_chain(vibe: str = "cinema") -> str:
+    """Return the FFmpeg video color-grading filter string for a named travel vibe."""
+    key = (vibe or "cinema").lower().strip()
+    if key in VIBE_PRESETS:
+        return VIBE_PRESETS[key]["ffmpeg"]
+    return VIBE_PRESETS["cinema"]["ffmpeg"]
+
+
+def resolve_aspect_dimensions(
+    aspect: Optional[str] = None,
+    width: Optional[int] = None,
+    height: Optional[int] = None,
+) -> Tuple[int, int]:
+    """Resolve output (width, height) from an aspect ratio preset and optional explicit dimensions."""
+    asp = (aspect or "").strip().lower()
+    w = int(width) if width else 0
+    h = int(height) if height else 0
+
+    if asp in ("9:16", "portrait", "vertical"):
+        if w > 0 and h > 0:
+            return (min(w, h), max(w, h))
+        return (1080, 1920)
+    if asp in ("4:3",):
+        if w > 0 and h > 0 and w != 1920:
+            return (w, h)
+        return (1440, 1080)
+    if asp in ("1:1", "square"):
+        side = min(w, h) if (w > 0 and h > 0) else 1080
+        return (side, side)
+    # Default 16:9 landscape
+    if w > 0 and h > 0:
+        return (w, h)
+    return (1920, 1080)
 
 
 def draw_tracked_text(
@@ -54,6 +127,66 @@ def measure_tracked_text(draw: ImageDraw.ImageDraw, text: str, font, tracking: i
     return total_w, max_h
 
 
+def wrap_tracked_lines(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font,
+    max_width: int,
+    tracking: int = 0,
+    max_lines: int = 2,
+) -> List[str]:
+    """Wrap CJK or Latin text cleanly so subtitles and titles never clip off screen."""
+    cleaned = " ".join((text or "").strip().split())
+    if not cleaned:
+        return []
+    full_w, _ = measure_tracked_text(draw, cleaned, font, tracking=tracking)
+    if full_w <= max_width or max_lines <= 1:
+        return [cleaned]
+
+    has_spaces = " " in cleaned and sum(1 for c in cleaned if ord(c) < 128) > len(cleaned) * 0.6
+    tokens = cleaned.split(" ") if has_spaces else list(cleaned)
+    sep = " " if has_spaces else ""
+
+    lines: List[str] = []
+    cur = ""
+    for tok in tokens:
+        cand = f"{cur}{sep}{tok}" if cur else tok
+        w, _ = measure_tracked_text(draw, cand, font, tracking=tracking)
+        if w <= max_width or not cur:
+            cur = cand
+        else:
+            lines.append(cur)
+            cur = tok
+            if len(lines) >= max_lines - 1:
+                # Put remainder into last line
+                idx_after = tokens.index(tok) if has_spaces else None
+                break
+
+    if len(lines) < max_lines and cur:
+        # Rebuild remainder accurately if we broke early
+        consumed = sep.join(lines)
+        if len(lines) == max_lines - 1:
+            rem = cleaned[len(consumed):].strip() if not has_spaces else cleaned[len(consumed):].strip()
+            if rem:
+                cur = rem
+        # Truncate softly with ellipsis only if even the final line exceeds max_width * 1.12
+        while len(cur) > 4 and measure_tracked_text(draw, cur, font, tracking=tracking)[0] > int(max_width * 1.06):
+            cur = cur[:-2].rstrip() + "…"
+        lines.append(cur)
+
+    return lines[:max_lines]
+
+
+def _alpha_y_band(rgba_layer: Optional[np.ndarray], pad: int = 38) -> Tuple[int, int]:
+    """Find the vertical [y0, y1) bounding slice containing non-zero alpha pixels."""
+    if rgba_layer is None:
+        return (0, 0)
+    ys = np.where(np.max(rgba_layer[:, :, 3], axis=1) > 0)[0]
+    if len(ys) == 0:
+        return (0, 0)
+    return (max(0, int(ys[0]) - pad), min(rgba_layer.shape[0], int(ys[-1]) + pad + 1))
+
+
 def render_cinematic_hud_layers(
     width: int,
     height: int,
@@ -64,16 +197,24 @@ def render_cinematic_hud_layers(
     geo_prefix: str = "CINEVLOG 4K",
 ) -> Tuple[np.ndarray, np.ndarray, Optional[np.ndarray]]:
     """
-    Pre-render 3 separate transparent RGBA layers for per-frame Remotion-style spring animation:
+    Pre-render 3 separate transparent RGBA layers for per-frame spring animation,
+    automatically adapting layout & multi-line wrapping for 16:9 landscape and 9:16 portrait:
       1. top_hud_rgba: Top-left editorial magazine geo-stamp
       2. bottom_sub_rgba: Bottom bilingual documentary subtitle
       3. center_chap_rgba: Center editorial chapter poster card (optional)
     """
+    is_portrait = height > width
+    ref_dim = width if is_portrait else height
+    ui_scale = max(0.62, min(1.25, ref_dim / 1080.0))
+
+    def _sz(px: int) -> int:
+        return max(11, int(round(px * ui_scale)))
+
     # --- 1. Top-Left Editorial Magazine Geo-Stamp ---
     top_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if tag_text:
-        font_meta = load_editorial_font("meta", 17)
-        font_loc = load_editorial_font("serif", 28, variation="SemiBold")
+        font_meta = load_editorial_font("meta", _sz(18 if is_portrait else 17))
+        font_loc = load_editorial_font("serif", _sz(30 if is_portrait else 28), variation="SemiBold")
 
         parts = [p.strip() for p in tag_text.split("·")]
         if len(parts) >= 2:
@@ -85,55 +226,92 @@ def render_cinematic_hud_layers(
 
         shadow_top = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         sdraw = ImageDraw.Draw(shadow_top)
-        x0, y0 = 72, 66
-        sdraw.rectangle([x0, y0 + 2, x0 + 3, y0 + 58], fill=(0, 0, 0, 180))
-        draw_tracked_text(sdraw, x0 + 18, y0, meta_str, font_meta, fill=(0, 0, 0, 200), tracking=3)
-        draw_tracked_text(sdraw, x0 + 18, y0 + 24, loc_str, font_loc, fill=(0, 0, 0, 220), tracking=4)
-        shadow_top = shadow_top.filter(ImageFilter.GaussianBlur(radius=5))
+        x0 = int(round(width * (0.055 if is_portrait else 0.038)))
+        y0 = int(round(height * (0.062 if is_portrait else 0.061)))
+        bar_len = _sz(56)
+        sdraw.rectangle([x0, y0 + 2, x0 + max(2, _sz(3)), y0 + bar_len], fill=(0, 0, 0, 180))
+        draw_tracked_text(sdraw, x0 + _sz(18), y0, meta_str, font_meta, fill=(0, 0, 0, 200), tracking=max(1, _sz(3)))
+        draw_tracked_text(sdraw, x0 + _sz(18), y0 + _sz(24), loc_str, font_loc, fill=(0, 0, 0, 220), tracking=max(1, _sz(4)))
+        shadow_top = shadow_top.filter(ImageFilter.GaussianBlur(radius=max(2, _sz(5))))
         top_img = Image.alpha_composite(top_img, shadow_top)
 
         tdraw = ImageDraw.Draw(top_img)
-        tdraw.rectangle([x0, y0 + 2, x0 + 3, y0 + 58], fill=(245, 158, 11, 245))
-        tdraw.ellipse([x0 + 18, y0 + 5, x0 + 26, y0 + 13], fill=(245, 158, 11, 255))
-        draw_tracked_text(tdraw, x0 + 34, y0, meta_str, font_meta, fill=(226, 232, 240, 230), tracking=3)
-        draw_tracked_text(tdraw, x0 + 18, y0 + 23, loc_str, font_loc, fill=(255, 255, 255, 250), tracking=4)
+        tdraw.rectangle([x0, y0 + 2, x0 + max(2, _sz(3)), y0 + bar_len], fill=(245, 158, 11, 245))
+        dot_r = max(4, _sz(8))
+        tdraw.ellipse([x0 + _sz(18), y0 + _sz(5), x0 + _sz(18) + dot_r, y0 + _sz(5) + dot_r], fill=(245, 158, 11, 255))
+        draw_tracked_text(tdraw, x0 + _sz(32), y0, meta_str, font_meta, fill=(226, 232, 240, 232), tracking=max(1, _sz(3)))
+        draw_tracked_text(tdraw, x0 + _sz(18), y0 + _sz(23), loc_str, font_loc, fill=(255, 255, 255, 250), tracking=max(1, _sz(4)))
 
-    # --- 2. Bottom Cinematic Bilingual Subtitle ---
+    # --- 2. Bottom Cinematic Bilingual Subtitle (with Multi-Line Safe Wrapping) ---
     sub_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
     if sub_text:
-        font_cn = load_editorial_font("sans", 36, variation="Medium")
-        font_en = load_editorial_font("italic", 20)
+        font_cn = load_editorial_font("sans", _sz(38 if is_portrait else 36), variation="Medium")
+        font_en = load_editorial_font("italic", _sz(21 if is_portrait else 20))
+        cn_track = max(1, _sz(3))
+        en_track = 1
+        max_sub_w = int(width * (0.84 if is_portrait else 0.82))
 
-        sdraw = ImageDraw.Draw(sub_img)
-        cn_w, cn_h = measure_tracked_text(sdraw, sub_text, font_cn, tracking=3)
-        en_w, _ = measure_tracked_text(sdraw, en_sub_text, font_en, tracking=1) if en_sub_text else (0, 0)
+        measure_draw = ImageDraw.Draw(sub_img)
+        cn_lines = wrap_tracked_lines(measure_draw, sub_text, font_cn, max_sub_w, tracking=cn_track, max_lines=2)
+        en_lines = (
+            wrap_tracked_lines(measure_draw, en_sub_text, font_en, max_sub_w, tracking=en_track, max_lines=2)
+            if en_sub_text
+            else []
+        )
 
-        cx_cn = (width - cn_w) // 2
-        cy_cn = height - 118
-        cx_en = (width - en_w) // 2
-        cy_en = cy_cn + cn_h + 10
+        cn_line_h = _sz(44 if is_portrait else 42)
+        en_line_h = _sz(25)
+        total_block_h = len(cn_lines) * cn_line_h + (len(en_lines) * en_line_h + _sz(6) if en_lines else 0)
+        # In 9:16 portrait, keep subtitles in comfortable lower-third safe zone above app overlays
+        bottom_margin = int(height * (0.155 if is_portrait else 0.068))
+        base_y = max(_sz(120), height - bottom_margin - total_block_h)
 
         shadow_sub = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         sh_draw = ImageDraw.Draw(shadow_sub)
-        draw_tracked_text(
-            sh_draw, cx_cn, cy_cn + 3, sub_text, font_cn,
-            fill=(0, 0, 0, 235), tracking=3, stroke_width=4, stroke_fill=(0, 0, 0, 220),
-        )
-        if en_sub_text:
-            draw_tracked_text(
-                sh_draw, cx_en, cy_en + 2, en_sub_text, font_en,
-                fill=(0, 0, 0, 220), tracking=1, stroke_width=3, stroke_fill=(0, 0, 0, 200),
-            )
-        shadow_sub = shadow_sub.filter(ImageFilter.GaussianBlur(radius=6))
-        sub_img = Image.alpha_composite(sub_img, shadow_sub)
-
         sdraw = ImageDraw.Draw(sub_img)
-        draw_tracked_text(
-            sdraw, cx_cn, cy_cn, sub_text, font_cn,
-            fill=(255, 255, 255, 252), tracking=3, stroke_width=1, stroke_fill=(15, 23, 42, 190),
-        )
-        if en_sub_text:
-            draw_tracked_text(sdraw, cx_en, cy_en, en_sub_text, font_en, fill=(253, 230, 138, 235), tracking=1)
+
+        cur_y = base_y
+        for line in cn_lines:
+            lw, _ = measure_tracked_text(measure_draw, line, font_cn, tracking=cn_track)
+            lx = (width - lw) // 2
+            draw_tracked_text(
+                sh_draw, lx, cur_y + 3, line, font_cn,
+                fill=(0, 0, 0, 235), tracking=cn_track, stroke_width=max(2, _sz(4)), stroke_fill=(0, 0, 0, 220),
+            )
+            cur_y += cn_line_h
+
+        if en_lines:
+            cur_y += _sz(4)
+            for eline in en_lines:
+                ew, _ = measure_tracked_text(measure_draw, eline, font_en, tracking=en_track)
+                ex = (width - ew) // 2
+                draw_tracked_text(
+                    sh_draw, ex, cur_y + 2, eline, font_en,
+                    fill=(0, 0, 0, 220), tracking=en_track, stroke_width=max(2, _sz(3)), stroke_fill=(0, 0, 0, 200),
+                )
+                cur_y += en_line_h
+
+        shadow_sub = shadow_sub.filter(ImageFilter.GaussianBlur(radius=max(3, _sz(6))))
+        sub_img = Image.alpha_composite(sub_img, shadow_sub)
+        sdraw = ImageDraw.Draw(sub_img)
+
+        cur_y = base_y
+        for line in cn_lines:
+            lw, _ = measure_tracked_text(sdraw, line, font_cn, tracking=cn_track)
+            lx = (width - lw) // 2
+            draw_tracked_text(
+                sdraw, lx, cur_y, line, font_cn,
+                fill=(255, 255, 255, 252), tracking=cn_track, stroke_width=1, stroke_fill=(15, 23, 42, 190),
+            )
+            cur_y += cn_line_h
+
+        if en_lines:
+            cur_y += _sz(4)
+            for eline in en_lines:
+                ew, _ = measure_tracked_text(sdraw, eline, font_en, tracking=en_track)
+                ex = (width - ew) // 2
+                draw_tracked_text(sdraw, ex, cur_y, eline, font_en, fill=(253, 230, 138, 238), tracking=en_track)
+                cur_y += en_line_h
 
     # --- 3. Center Editorial Magazine Chapter Title Card ---
     chap_img = None
@@ -141,34 +319,45 @@ def render_cinematic_hud_layers(
         chap_cn, chap_en, chap_num = chapter_info[0], chapter_info[1], chapter_info[2]
         chap_img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
 
-        font_num = load_editorial_font("meta", 20)
-        font_big_cn = load_editorial_font("serif", 68, variation="Bold")
-        font_big_en = load_editorial_font("italic", 28)
-
         sh_chap = Image.new("RGBA", (width, height), (0, 0, 0, 0))
         cdraw_sh = ImageDraw.Draw(sh_chap)
 
-        num_w, _ = measure_tracked_text(cdraw_sh, chap_num, font_num, tracking=8)
-        cn_w, cn_h = measure_tracked_text(cdraw_sh, chap_cn, font_big_cn, tracking=14)
-        en_w, _ = measure_tracked_text(cdraw_sh, chap_en, font_big_en, tracking=3)
+        font_num = load_editorial_font("meta", _sz(20))
+        big_px = _sz(64 if is_portrait else 68)
+        chap_track = max(4, _sz(12 if is_portrait else 14))
+        font_big_cn = load_editorial_font("serif", big_px, variation="Bold")
+        max_chap_w = int(width * 0.84)
+        while big_px > _sz(34) and measure_tracked_text(cdraw_sh, chap_cn, font_big_cn, tracking=chap_track)[0] > max_chap_w:
+            big_px -= 4
+            chap_track = max(2, chap_track - 2)
+            font_big_cn = load_editorial_font("serif", big_px, variation="Bold")
 
-        y_mid = height // 2 - 55
-        draw_tracked_text(cdraw_sh, (width - num_w) // 2, y_mid - 38, chap_num, font_num, fill=(0, 0, 0, 220), tracking=8)
+        font_big_en = load_editorial_font("italic", _sz(26 if is_portrait else 28))
+
+        num_w, _ = measure_tracked_text(cdraw_sh, chap_num, font_num, tracking=max(3, _sz(7)))
+        cn_w, cn_h = measure_tracked_text(cdraw_sh, chap_cn, font_big_cn, tracking=chap_track)
+        en_w, _ = measure_tracked_text(cdraw_sh, chap_en, font_big_en, tracking=max(1, _sz(3)))
+
+        y_mid = int(height * (0.44 if is_portrait else 0.45))
+        draw_tracked_text(cdraw_sh, (width - num_w) // 2, y_mid - _sz(38), chap_num, font_num, fill=(0, 0, 0, 220), tracking=max(3, _sz(7)))
         draw_tracked_text(
             cdraw_sh, (width - cn_w) // 2, y_mid, chap_cn, font_big_cn,
-            fill=(0, 0, 0, 240), tracking=14, stroke_width=6, stroke_fill=(0, 0, 0, 200),
+            fill=(0, 0, 0, 240), tracking=chap_track, stroke_width=max(3, _sz(6)), stroke_fill=(0, 0, 0, 200),
         )
-        draw_tracked_text(cdraw_sh, (width - en_w) // 2, y_mid + cn_h + 22, chap_en, font_big_en, fill=(0, 0, 0, 220), tracking=3)
-        sh_chap = sh_chap.filter(ImageFilter.GaussianBlur(radius=10))
+        draw_tracked_text(cdraw_sh, (width - en_w) // 2, y_mid + cn_h + _sz(20), chap_en, font_big_en, fill=(0, 0, 0, 220), tracking=max(1, _sz(3)))
+        sh_chap = sh_chap.filter(ImageFilter.GaussianBlur(radius=max(4, _sz(10))))
         chap_img = Image.alpha_composite(chap_img, sh_chap)
 
         cdraw = ImageDraw.Draw(chap_img)
         nx = (width - num_w) // 2
-        cdraw.line([(nx - 70, y_mid - 27), (nx - 16, y_mid - 27)], fill=(245, 158, 11, 230), width=2)
-        cdraw.line([(nx + num_w + 16, y_mid - 27), (nx + num_w + 70, y_mid - 27)], fill=(245, 158, 11, 230), width=2)
-        draw_tracked_text(cdraw, nx, y_mid - 38, chap_num, font_num, fill=(253, 230, 138, 245), tracking=8)
-        draw_tracked_text(cdraw, (width - cn_w) // 2, y_mid, chap_cn, font_big_cn, fill=(255, 255, 255, 255), tracking=14)
-        draw_tracked_text(cdraw, (width - en_w) // 2, y_mid + cn_h + 22, chap_en, font_big_en, fill=(241, 245, 249, 235), tracking=3)
+        rule_len = _sz(52)
+        rule_y = y_mid - _sz(27)
+        if nx - rule_len - 16 > 24:
+            cdraw.line([(nx - rule_len - 14, rule_y), (nx - 14, rule_y)], fill=(245, 158, 11, 230), width=2)
+            cdraw.line([(nx + num_w + 14, rule_y), (nx + num_w + rule_len + 14, rule_y)], fill=(245, 158, 11, 230), width=2)
+        draw_tracked_text(cdraw, nx, y_mid - _sz(38), chap_num, font_num, fill=(253, 230, 138, 245), tracking=max(3, _sz(7)))
+        draw_tracked_text(cdraw, (width - cn_w) // 2, y_mid, chap_cn, font_big_cn, fill=(255, 255, 255, 255), tracking=chap_track)
+        draw_tracked_text(cdraw, (width - en_w) // 2, y_mid + cn_h + _sz(20), chap_en, font_big_en, fill=(241, 245, 249, 235), tracking=max(1, _sz(3)))
 
     return np.array(top_img), np.array(sub_img), (np.array(chap_img) if chap_img is not None else None)
 
@@ -213,8 +402,20 @@ def composite_animated_layer(
 
 
 def apply_cinematic_bars_and_scrim(bgr_frame: np.ndarray, bar_h: int = 40) -> np.ndarray:
-    """Apply 2.35:1 widescreen letterbox bars and subtle bottom gradient vignette."""
-    h = bgr_frame.shape[0]
+    """Apply widescreen letterbox bars (when bar_h > 0) and subtle top/bottom readability scrims."""
+    h, w = bgr_frame.shape[:2]
+    is_portrait = h > w
+    if is_portrait:
+        top_scrim_h = min(int(h * 0.14), h // 4)
+        if top_scrim_h > 8:
+            t_grad = np.linspace(0.72, 1.0, top_scrim_h, dtype=np.float32).reshape((top_scrim_h, 1, 1))
+            bgr_frame[:top_scrim_h] = (bgr_frame[:top_scrim_h].astype(np.float32) * t_grad).astype(np.uint8)
+        bot_scrim_h = min(int(h * 0.28), h // 2)
+        if bot_scrim_h > 10:
+            b_grad = np.linspace(1.0, 0.56, bot_scrim_h, dtype=np.float32).reshape((bot_scrim_h, 1, 1))
+            bgr_frame[h - bot_scrim_h :] = (bgr_frame[h - bot_scrim_h :].astype(np.float32) * b_grad).astype(np.uint8)
+        return bgr_frame
+
     grad_h = min(150, max(10, h - bar_h * 2 - 10))
     y_start = h - bar_h - grad_h
     if y_start > bar_h:
@@ -268,10 +469,13 @@ def render_cinematic_segment(
     height: int = 1080,
     fps: int = 30,
     ambient_vol: Optional[float] = None,
+    drift: str = "none",
+    bg_fill: str = "blur",
+    letterbox: Optional[bool] = None,
 ) -> bool:
     """
-    Decode, OpenCV-stabilize, animate editorial HUD & subtitles, apply beat effects,
-    and encode a single Vlog shot segment to `out_mp4`.
+    Decode, OpenCV-stabilize, animate editorial HUD & subtitles, apply Ken Burns drift
+    and gentle warm film transition effects, and encode a single Vlog shot segment to `out_mp4`.
     """
     os.makedirs(os.path.dirname(os.path.abspath(out_mp4)) or ".", exist_ok=True)
     target_dur = float(target_dur)
@@ -283,9 +487,20 @@ def render_cinematic_segment(
     target_frames = max(1, int(round(target_dur * fps)))
     raw_fetch_dur = target_dur * speed_factor + 0.3
 
-    vf_chain = f"scale={width}:{height}:force_original_aspect_ratio=decrease,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
-    if abs(speed_factor - 1.0) > 1e-6:
-        vf_chain = f"setpts=PTS/{speed_factor:.8g}," + vf_chain
+    speed_prefix = f"setpts=PTS/{speed_factor:.8g}," if abs(speed_factor - 1.0) > 1e-6 else ""
+    if (bg_fill or "blur").lower() == "blur":
+        vf_chain = (
+            f"{speed_prefix}split[bg][fg];"
+            f"[bg]scale=160:160:force_original_aspect_ratio=increase,crop=160:160,"
+            f"gblur=sigma=9,scale={width}:{height},eq=brightness=-0.15:saturation=0.92[bgb];"
+            f"[fg]scale={width}:{height}:force_original_aspect_ratio=decrease[fgs];"
+            f"[bgb][fgs]overlay=(W-w)/2:(H-h)/2"
+        )
+    else:
+        vf_chain = (
+            f"{speed_prefix}scale={width}:{height}:force_original_aspect_ratio=decrease,"
+            f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2"
+        )
 
     cmd_dec = [
         "ffmpeg", "-v", "quiet",
@@ -337,6 +552,9 @@ def render_cinematic_segment(
         width, height, tag_text, sub_text,
         en_sub_text=en_sub_text, chapter_info=chapter_info, geo_prefix=geo_prefix,
     )
+    top_band = _alpha_y_band(top_rgba, pad=36)
+    sub_band = _alpha_y_band(sub_rgba, pad=36)
+    chap_band = _alpha_y_band(chap_rgba, pad=42)
 
     temp_video_only = out_mp4 + ".vid.mp4"
     cmd_enc = [
@@ -351,12 +569,23 @@ def render_cinematic_segment(
     ]
     enc_proc = subprocess.Popen(cmd_enc, stdin=subprocess.PIPE, stderr=subprocess.DEVNULL)
 
-    bar_h = max(0, int(round(height * 40 / 1080.0)))
-    base_zoom = 1.045 if stabilize else 1.0
+    is_portrait = height > width
+    use_bars = (not is_portrait) if letterbox is None else bool(letterbox)
+    bar_h = max(0, int(round(height * 36 / 1080.0))) if use_bars else 0
+    base_zoom = 1.042 if stabilize else 1.0
+    drift_mode = (drift or "none").lower().strip()
+    warm_glow_bgr = np.array([215.0, 238.0, 255.0], dtype=np.float32).reshape((1, 1, 3))
 
     for i in range(n_frames):
         frame = frames[i]
-        punch_boost = 0.07 * ((6 - i) / 6.0) ** 2 if (punch_in and i < 6) else 0.0
+        progress = i / float(max(1, n_frames - 1))
+        drift_boost = 0.0
+        if drift_mode in ("in", "push"):
+            drift_boost = 0.032 * progress
+        elif drift_mode in ("out", "pull"):
+            drift_boost = 0.032 * (1.0 - progress)
+
+        punch_boost = (0.048 * ((6 - i) / 6.0) ** 2 if (punch_in and i < 6) else 0.0) + drift_boost
         if i < n_frames - 1:
             dx_raw, dy_raw, da_raw = float(diff[i][0]), float(diff[i][1]), float(diff[i][2])
         else:
@@ -371,27 +600,32 @@ def render_cinematic_segment(
 
         stab_frame = apply_cinematic_bars_and_scrim(stab_frame, bar_h=bar_h)
 
-        p_in = ease_out_cubic(min(1.0, (i + 1) / 10.0))
-        p_out = ease_out_cubic(min(1.0, (n_frames - i) / 7.0))
+        p_in = ease_out_cubic(min(1.0, (i + 1) / 11.0))
+        p_out = ease_out_cubic(min(1.0, (n_frames - i) / 8.0))
         hud_op = min(p_in, p_out)
-        hud_dx = int(round((1.0 - p_in) * -28))
-        sub_dy = int(round((1.0 - p_in) * 18))
+        hud_dx = int(round((1.0 - p_in) * -24))
+        sub_dy = int(round((1.0 - p_in) * 16))
 
-        stab_frame = composite_animated_layer(stab_frame, top_rgba, (bar_h, min(height, 175)), opacity=hud_op, dx=hud_dx, dy=0)
-        stab_frame = composite_animated_layer(stab_frame, sub_rgba, (max(0, height - 185), height - bar_h), opacity=hud_op, dx=0, dy=sub_dy)
+        if top_band[1] > top_band[0]:
+            stab_frame = composite_animated_layer(stab_frame, top_rgba, top_band, opacity=hud_op, dx=hud_dx, dy=0)
+        if sub_band[1] > sub_band[0]:
+            stab_frame = composite_animated_layer(stab_frame, sub_rgba, sub_band, opacity=hud_op, dx=0, dy=sub_dy)
 
-        if chap_rgba is not None and i < 68:
-            cp_in = ease_out_cubic(min(1.0, (i + 1) / 12.0))
-            cp_out = ease_out_cubic(min(1.0, (68 - i) / 12.0))
+        if chap_rgba is not None and i < 72 and chap_band[1] > chap_band[0]:
+            cp_in = ease_out_cubic(min(1.0, (i + 1) / 14.0))
+            cp_out = ease_out_cubic(min(1.0, (72 - i) / 14.0))
             c_op = min(cp_in, cp_out)
-            c_dy = int(round((1.0 - cp_in) * 24))
+            c_dy = int(round((1.0 - cp_in) * 22))
             stab_frame = composite_animated_layer(
-                stab_frame, chap_rgba, (max(0, height // 2 - 150), min(height, height // 2 + 130)), opacity=c_op, dx=0, dy=c_dy
+                stab_frame, chap_rgba, chap_band, opacity=c_op, dx=0, dy=c_dy
             )
 
-        if white_flash and i < 3:
-            flash_alpha = (3 - i) / 4.5
-            stab_frame = (stab_frame.astype(np.float32) * (1.0 - flash_alpha) + 255.0 * flash_alpha).astype(np.uint8)
+        if white_flash and i < 4:
+            # Soft warm film-burn flash rather than harsh blinding pure white
+            flash_alpha = 0.34 * ((4 - i) / 4.0) ** 1.5
+            stab_frame = (
+                stab_frame.astype(np.float32) * (1.0 - flash_alpha) + warm_glow_bgr * flash_alpha
+            ).astype(np.uint8)
 
         if enc_proc.stdin is not None:
             enc_proc.stdin.write(stab_frame.tobytes())

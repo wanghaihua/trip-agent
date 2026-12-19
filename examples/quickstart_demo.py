@@ -92,25 +92,27 @@ def run_demo():
     best_win = select_best_subwindows(clip1, 0.0, 4.5, target_dur=2.5, num_segments=1)
     print("   -> Selected best non-shake subwindow:", best_win)
 
-    print("3. Generating 16:9 Editorial Magazine Cover...")
+    print("3. Generating 16:9 Warm Film Editorial Magazine Cover...")
     cover_jpg = os.path.join(demo_dir, "Demo_Cover_Magazine.jpg")
     bg_frame = extract_hd_frame(clip2, 1.0, os.path.join(demo_dir, "_tmp_bg.jpg"))
     build_magazine_cover(
         bg_img=bg_frame,
         out_path=cover_jpg,
-        header_str="CINEVLOG OPEN-SOURCE ENGINE   //   QUICKSTART DEMO",
-        badge_str="DEMO · 1080P",
+        header_str="CINEVLOG TRAVEL EDITION   //   QUICKSTART DEMO",
+        badge_str="DEMO · FILM VIBE",
         main_title="光影漫游记",
-        sub_hook="OpenCV 光流防抖 · 电影杂志风动态字幕 · 120BPM 卡点配乐",
-        en_hook="Stabilized Footage, Kinetic Editorial HUD & Procedural Tropical House BGM",
+        sub_hook="胶片暖阳调色 · 呼吸感增稳运镜 · 108BPM 木吉他民谣配乐",
+        en_hook="Warm Film Color Vibe, Gentle Drift & Acoustic Folk Travel Soundtrack",
+        vibe="film",
     )
 
-    print("4. Rendering stabilized Cinematic Vlog MP4 with Kinetic HUD & 120BPM BGM...")
+    print("4. Rendering stabilized Travel Vlog MP4 with Film Vibe & 108BPM Acoustic Folk BGM...")
     edl = {
         "title": "CineVlog Quickstart Demo",
         "geo_prefix": "CINEVLOG // 22.54°N",
-        "bpm": 120.0,
-        "bgm_style": "tropical_120bpm",
+        "bpm": 108.0,
+        "bgm_style": "acoustic_108bpm",
+        "vibe": "film",
         "width": 1280,
         "height": 720,
         "fps": 30,
@@ -120,26 +122,28 @@ def run_demo():
                 "cid": "CLIP_01",
                 "video": clip1,
                 "start": best_win[0]["start"],
-                "dur": 2.5,
+                "dur": 2.8,
                 "tag": "08:30 AM · 晨光天际线",
-                "sub": "清晨第一缕阳光掠过城市天际线，开启一段全新的旅程",
+                "sub": "清晨第一缕阳光掠过城市天际线，开启一段松弛的旅途",
                 "en": "First morning light sweeping across the city skyline.",
                 "chap": ["光影漫游 · 序章", "Cinematic Journey Begins", "CHAPTER 01 // MORNING"],
                 "flash": True,
-                "punch": True,
+                "punch": False,
+                "drift": "in",
                 "speed": 1.0,
             },
             {
                 "cid": "CLIP_02",
                 "video": clip2,
                 "start": 0.5,
-                "dur": 2.5,
+                "dur": 3.3,
                 "tag": "17:45 PM · 橘金落日海岸",
-                "sub": "傍晚橘金色的落日余晖，在节拍中定格最温柔的瞬间",
-                "en": "Golden sunset glow locked in rhythm with the tropical beat.",
+                "sub": "傍晚橘金色的落日余晖，在木吉他节拍中定格温柔瞬间",
+                "en": "Golden sunset glow drifting gently with the acoustic guitar.",
                 "chap": None,
-                "flash": True,
+                "flash": False,
                 "punch": False,
+                "drift": "out",
                 "speed": 1.0,
             },
         ],

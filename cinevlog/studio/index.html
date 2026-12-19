@@ -3,100 +3,357 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>CineVlog Studio · 视频素材标注与 AI 分镜工作台</title>
-  <script src="https://cdn.tailwindcss.com"></script>
+  <title>CineVlog Studio · 旅行视频选片与一键出片工作台</title>
+  <style>
+    :root {
+      --bg: #0b0f17;
+      --panel: #131a26;
+      --panel-alt: #0f1520;
+      --border: #232f42;
+      --border-focus: #f59e0b;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --amber: #f59e0b;
+      --amber-soft: rgba(245, 158, 11, 0.14);
+      --emerald: #10b981;
+      --emerald-soft: rgba(16, 185, 129, 0.14);
+      --indigo: #6366f1;
+      --rose: #f43f5e;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 18px;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 16px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 14px; padding: 16px 18px; }
+    .row-between { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
+    }
+    .badge-amber { background: var(--amber); color: #0b0f17; }
+    .badge-ok { background: var(--emerald-soft); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.35); }
+    .badge-warn { background: var(--amber-soft); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.35); }
+    .badge-portrait { background: rgba(244, 63, 94, 0.85); color: #fff; }
+    .badge-landscape { background: rgba(15, 23, 42, 0.85); color: #e2e8f0; }
+    h1 { font-size: 17px; margin: 0; font-weight: 700; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; color: #fcd34d; }
+    .muted { color: var(--muted); font-size: 12px; }
+    .btn {
+      cursor: pointer; border: 1px solid transparent; border-radius: 9px;
+      padding: 8px 14px; font-size: 12px; font-weight: 600; transition: all 0.15s ease;
+      display: inline-flex; align-items: center; gap: 6px; color: var(--text); background: #1e293b;
+    }
+    .btn:hover { filter: brightness(1.1); }
+    .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-primary { background: linear-gradient(135deg, #f59e0b, #ea580c); color: #0b0f17; font-weight: 700; }
+    .btn-save { background: #334155; border-color: #475569; }
+    .btn-ghost { background: var(--panel-alt); border-color: var(--border); font-size: 11px; padding: 5px 10px; }
+
+    /* One-Click Render Studio Panel */
+    .studio-bar {
+      background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), rgba(19, 26, 38, 0.96));
+      border: 1px solid rgba(245, 158, 11, 0.32);
+    }
+    .controls-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(155px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .field label { display: block; font-size: 11px; color: var(--muted); margin-bottom: 4px; font-weight: 600; }
+    input[type="text"], select, textarea {
+      width: 100%; background: var(--panel-alt); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; padding: 7px 10px;
+      font-size: 12px; font-family: inherit; outline: none;
+    }
+    input[type="text"]:focus, select:focus, textarea:focus { border-color: var(--border-focus); }
+    .progress-box {
+      margin-top: 12px; padding: 10px 12px; border-radius: 9px;
+      background: var(--panel-alt); border: 1px solid var(--border);
+    }
+    .progress-track { height: 6px; background: #1e293b; border-radius: 99px; overflow: hidden; margin-top: 6px; }
+    .progress-fill { height: 100%; background: linear-gradient(90deg, #f59e0b, #10b981); width: 0%; transition: width 0.3s; }
+
+    /* Day Tabs */
+    .tabs { display: flex; gap: 8px; overflow-x: auto; border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+    .tab-btn {
+      cursor: pointer; background: transparent; color: var(--muted);
+      border: none; border-bottom: 2px solid transparent;
+      padding: 9px 14px; font-size: 12px; font-weight: 600; border-radius: 8px 8px 0 0;
+      display: inline-flex; align-items: center; gap: 8px; white-space: nowrap;
+    }
+    .tab-btn.active { background: var(--panel); color: #fff; border-bottom-color: var(--amber); }
+
+    /* Clip Cards */
+    .clip-card {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 13px;
+      padding: 14px; display: flex; gap: 16px; align-items: flex-start; transition: opacity 0.2s;
+    }
+    .clip-card.excluded { opacity: 0.48; }
+    .clip-card.starred { border-color: rgba(245, 158, 11, 0.55); }
+    .thumb-box {
+      position: relative; width: 220px; height: 132px; flex-shrink: 0;
+      border-radius: 10px; overflow: hidden; background: #05070b; border: 1px solid var(--border); cursor: pointer;
+    }
+    .thumb-box img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 0.2s; }
+    .thumb-box:hover img { transform: scale(1.03); opacity: 0.85; }
+    .thumb-play {
+      position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+      background: rgba(0, 0, 0, 0.35); opacity: 0; transition: opacity 0.15s;
+    }
+    .thumb-box:hover .thumb-play { opacity: 1; }
+    .tag-tl { position: absolute; top: 7px; left: 7px; }
+    .tag-tr { position: absolute; top: 7px; right: 7px; }
+    .tag-br {
+      position: absolute; bottom: 7px; right: 7px; padding: 2px 6px;
+      border-radius: 5px; background: rgba(0, 0, 0, 0.82); font-size: 11px; font-family: monospace;
+    }
+    .clip-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 9px; }
+    .pill-toggles { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .pill-check {
+      display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
+      padding: 3px 9px; border-radius: 7px; font-size: 11.5px; background: var(--panel-alt); border: 1px solid var(--border);
+      user-select: none;
+    }
+    .pill-check input { margin: 0; accent-color: var(--amber); }
+    .clip-edit-grid { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+    .in-out-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+    /* Output Drawer */
+    .output-drawer {
+      background: linear-gradient(135deg, rgba(16, 185, 129, 0.10), rgba(19, 26, 38, 0.96));
+      border: 1px solid rgba(16, 185, 129, 0.4);
+    }
+    .output-grid { display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 18px; align-items: start; }
+    .scene-list { max-height: 290px; overflow-y: auto; display: flex; flex-direction: column; gap: 7px; }
+    .scene-item { background: var(--panel-alt); border: 1px solid var(--border); border-radius: 9px; padding: 8px 11px; font-size: 12px; }
+
+    /* Modal */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 60; background: rgba(0, 0, 0, 0.84);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .hidden { display: none !important; }
+    .modal-box {
+      background: var(--panel); border: 1px solid #334155; border-radius: 14px;
+      max-width: 820px; width: 100%; overflow: hidden; box-shadow: 0 24px 48px rgba(0,0,0,0.6);
+    }
+    .modal-video-wrap { background: #000; display: flex; justify-content: center; padding: 8px; }
+    .modal-video-wrap video { max-height: 64vh; max-width: 100%; border-radius: 6px; }
+    .trim-bar {
+      padding: 11px 16px; background: var(--panel-alt); border-top: 1px solid var(--border);
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+    }
+
+    @media (max-width: 780px) {
+      .clip-card { flex-direction: column; }
+      .thumb-box { width: 100%; height: 185px; }
+      .clip-edit-grid, .output-grid { grid-template-columns: 1fr; }
+    }
+  </style>
 </head>
-<body class="bg-slate-950 text-slate-100 antialiased p-4 md:p-6 m-0">
-  <div class="max-w-6xl mx-auto space-y-5">
+<body>
+  <div class="wrap">
     <!-- Top Header -->
-    <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
+    <div class="card row-between">
       <div>
-        <div class="flex flex-wrap items-center gap-2">
-          <span class="px-2.5 py-0.5 rounded-full text-xs font-medium bg-amber-500 text-slate-950 font-bold">CineVlog Studio</span>
-          <h1 id="projectTitle" class="text-lg font-bold">视频素材清单与 AI 分镜工作台</h1>
-          <span id="syncStatus" class="text-xs px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800">已连接</span>
+        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:9px;">
+          <span class="badge badge-amber">CineVlog Studio</span>
+          <h1 id="projectTitle">旅行视频选片与一键剪辑工作台</h1>
+          <span id="syncStatus" class="badge badge-ok">已连接</span>
         </div>
-        <p class="text-xs text-slate-400 mt-1.5">
-          素材库目录：<code id="repoDirLabel" class="text-amber-300">-</code>。点击缩略图可流式预览 4K 原片，填写每段拍摄内容与出入点后自动同步至 <code>roadmap.json</code>，供 AI Agent 或 CLI 一键生成增稳卡点成片。
-        </p>
+        <div class="muted" style="margin-top:5px;">
+          素材目录：<code id="repoDirLabel">-</code> · 支持手机/相机混合素材流式预览、打点截取、保留现场原声与浏览器内一键出片
+        </div>
       </div>
-      <div class="flex items-center gap-2 shrink-0">
-        <button onclick="saveToServer(true)" id="saveBtn" class="px-4 py-2 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-500 transition">
-          保存全部标注
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button onclick="saveToServer(true)" id="saveBtn" class="btn btn-save">💾 保存标注</button>
+      </div>
+    </div>
+
+    <!-- One-Click Travel Vlog Export Studio Bar -->
+    <div class="card studio-bar">
+      <div class="row-between">
+        <div>
+          <strong style="font-size:14px; color:#fde68a;">🎬 一键生成旅行分享 Vlog</strong>
+          <span class="muted" style="margin-left:8px;">挑好片段或写两句随感后，选好画幅、滤镜与配乐即可直接在网页合成成片</span>
+        </div>
+        <button id="renderBtn" onclick="triggerOneClickRender()" class="btn btn-primary">
+          ✨ 立即合成旅行成片
         </button>
+      </div>
+
+      <div class="controls-grid">
+        <div class="field">
+          <label>片名 / 封面主标题</label>
+          <input type="text" id="optTitle" value="旅途漫游记" placeholder="如：大理三日漫游" />
+        </div>
+        <div class="field">
+          <label>剪辑范围</label>
+          <select id="optScope">
+            <option value="current">仅剪当前选中天 (Day)</option>
+            <option value="all">整趟旅行合集 (All Days)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>分享画幅比例</label>
+          <select id="optAspect">
+            <option value="16:9">16:9 横屏大片 (B站/电视/电脑)</option>
+            <option value="9:16">9:16 竖屏分享 (小红书/抖音/朋友圈)</option>
+            <option value="auto">自动跟随素材主比例</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>旅行色彩氛围滤镜</label>
+          <select id="optVibe">
+            <option value="film">🎞️ 胶片暖阳 (富士感·推荐)</option>
+            <option value="summer">🌊 夏日清透 (海岛/晴空)</option>
+            <option value="sunset">🌅 落日余晖 (琥珀金调)</option>
+            <option value="cinema">🎬 电影质感 (经典对比)</option>
+            <option value="clean">✨ 原片直出 (不加滤镜)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>无版权卡点配乐</label>
+          <select id="optBgm">
+            <option value="acoustic_108bpm">🎸 木吉他民谣漫游 (108 BPM)</option>
+            <option value="tropical_120bpm">🌴 海岛轻快节拍 (120 BPM)</option>
+            <option value="lofi_96bpm">🎹 慵懒电钢琴 Lo-Fi (96 BPM)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>封面与旁白模式</label>
+          <select id="optMode">
+            <option value="broll_mag">纯享字幕+音乐+杂志封面 (免大模型)</option>
+            <option value="broll_tri">纯享字幕+音乐+三宫格封面 (免大模型)</option>
+            <option value="ai_vo_mag">AI 口语旁白解说+杂志封面</option>
+            <option value="broll_none">仅输出视频 (不生成封面)</option>
+          </select>
+        </div>
+      </div>
+
+      <div id="renderProgressBox" class="progress-box hidden">
+        <div class="row-between" style="font-size:12px;">
+          <span id="renderStatusText" style="color:#fde68a; font-weight:600;">正在准备剪辑任务...</span>
+          <span id="renderPercentText" class="muted">0%</span>
+        </div>
+        <div class="progress-track">
+          <div id="renderProgressFill" class="progress-fill"></div>
+        </div>
       </div>
     </div>
 
     <!-- Day Tabs -->
-    <div class="flex items-center gap-2 overflow-x-auto pb-1 border-b border-slate-800" id="dayTabs"></div>
+    <div class="tabs" id="dayTabs"></div>
 
     <!-- Day Summary Banner -->
-    <div id="dayHeader" class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"></div>
+    <div id="dayHeader" class="card row-between"></div>
 
-    <!-- Day Output Video & Storyboard Drawer -->
-    <div id="dayOutputBox" class="hidden bg-indigo-950/30 border border-indigo-500/40 rounded-xl p-5 space-y-4"></div>
+    <!-- Finished Output Video & Storyboard Drawer -->
+    <div id="dayOutputBox" class="card output-drawer hidden"></div>
 
-    <!-- Video Preview Modal -->
-    <div id="videoModal" class="hidden fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4">
-      <div class="bg-slate-900 border border-slate-700 rounded-xl max-w-3xl w-full overflow-hidden shadow-2xl">
-        <div class="flex items-center justify-between px-4 py-3 border-b border-slate-800">
-          <span id="modalTitle" class="text-xs font-mono text-slate-200 truncate"></span>
-          <button onclick="closeVideoModal()" class="text-xs px-2.5 py-1 rounded bg-slate-800 text-slate-300 hover:text-white">关闭预览 ✕</button>
+    <!-- Clips List -->
+    <div id="clipsContainer" style="display:flex; flex-direction:column; gap:12px;"></div>
+  </div>
+
+  <!-- Interactive Video Preview & In/Out Trim Modal -->
+  <div id="videoModal" class="modal-backdrop hidden" onclick="if(event.target===this)closeVideoModal()">
+    <div class="modal-box">
+      <div class="row-between" style="padding:11px 16px; border-bottom:1px solid var(--border);">
+        <span id="modalTitle" style="font-size:12px; font-family:monospace; font-weight:600;"></span>
+        <button onclick="closeVideoModal()" class="btn btn-ghost">关闭 ✕</button>
+      </div>
+      <div class="modal-video-wrap">
+        <video id="modalPlayer" controls playsinline></video>
+      </div>
+      <div class="trim-bar">
+        <div style="font-size:12px;">
+          当前播放位置：<code id="modalCurTime">00:00</code>
+          <span class="muted" id="modalRangeHint" style="margin-left:10px;"></span>
         </div>
-        <div class="p-2 bg-black flex justify-center">
-          <video id="modalPlayer" controls class="max-h-[70vh] w-auto rounded"></video>
+        <div style="display:flex; flex-wrap:wrap; gap:8px;">
+          <button onclick="markModalPoint('inPoint')" class="btn btn-ghost">⬅ 设当前秒为入点 [In]</button>
+          <button onclick="markModalPoint('outPoint')" class="btn btn-ghost">设当前秒为出点 [Out] ➡</button>
+          <button onclick="resetModalPoints()" class="btn btn-ghost">↺ 恢复整段</button>
         </div>
       </div>
     </div>
-
-    <!-- Clips List -->
-    <div id="clipsContainer" class="space-y-3"></div>
   </div>
 
   <script>
     let state = null;
     let activeDay = 1;
     let saveTimer = null;
+    let modalClipIdx = null;
+    let pollTimer = null;
 
-    async function loadFromServer() {
+    function escHtml(str) {
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtMMSS(sec) {
+      const s = Math.max(0, Math.floor(Number(sec) || 0));
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+    }
+
+    async function loadFromServer(keepActiveDay = false) {
       try {
         const res = await fetch("/api/roadmap");
         if (res.ok) {
+          const prevDay = activeDay;
           state = await res.json();
           if (state.days && state.days.length > 0) {
-            activeDay = state.days[0].day;
+            const exists = state.days.some(d => d.day === prevDay);
+            activeDay = (keepActiveDay && exists) ? prevDay : state.days[0].day;
           }
-          document.getElementById("projectTitle").textContent = `${state.project || "CineVlog"} · 素材与分镜工作台`;
+          const proj = state.project || "CineVlog";
+          document.getElementById("projectTitle").textContent = `${proj} · 旅行选片与剪辑工作台`;
+          const titleInput = document.getElementById("optTitle");
+          if (titleInput && (!titleInput.dataset.touched) && proj !== "CineVlog_Project") {
+            titleInput.value = proj;
+          }
           document.getElementById("repoDirLabel").textContent = state.repoDir || "-";
-          setSyncBadge("已同步 roadmap.json", "emerald");
+          setSyncBadge("已同步 roadmap.json", "ok");
           renderAll();
           return;
         }
       } catch (e) {
         console.warn("Load failed", e);
       }
-      setSyncBadge("连接失败，请刷新重试", "amber");
+      setSyncBadge("连接中断，请刷新重试", "warn");
     }
 
-    function setSyncBadge(text, color) {
+    document.getElementById("optTitle").addEventListener("input", function() {
+      this.dataset.touched = "1";
+    });
+
+    function setSyncBadge(text, kind) {
       const badge = document.getElementById("syncStatus");
       badge.textContent = text;
-      if (color === "emerald") {
-        badge.className = "text-xs px-2 py-0.5 rounded bg-emerald-950 text-emerald-400 border border-emerald-800";
-      } else if (color === "amber") {
-        badge.className = "text-xs px-2 py-0.5 rounded bg-amber-950 text-amber-400 border border-amber-800";
-      } else {
-        badge.className = "text-xs px-2 py-0.5 rounded bg-indigo-950 text-indigo-300 border border-indigo-800";
-      }
+      badge.className = "badge " + (kind === "ok" ? "badge-ok" : "badge-warn");
     }
 
     function scheduleSave() {
-      setSyncBadge("正在自动保存...", "indigo");
+      setSyncBadge("正在自动保存...", "warn");
       if (saveTimer) clearTimeout(saveTimer);
-      saveTimer = setTimeout(() => saveToServer(false), 400);
+      saveTimer = setTimeout(() => saveToServer(false), 380);
     }
 
     async function saveToServer(manual = false) {
+      if (!state) return;
       try {
         const res = await fetch("/api/roadmap", {
           method: "POST",
@@ -104,28 +361,70 @@
           body: JSON.stringify(state)
         });
         if (res.ok) {
-          setSyncBadge("已自动保存至 roadmap.json", "emerald");
+          setSyncBadge("已自动保存", "ok");
           renderTabs();
           if (manual) {
             const btn = document.getElementById("saveBtn");
             const old = btn.textContent;
-            btn.textContent = "已保存 ✓";
-            setTimeout(() => { btn.textContent = old; }, 1500);
+            btn.textContent = "✓ 已保存";
+            setTimeout(() => { btn.textContent = old; }, 1400);
           }
         }
       } catch (e) {
-        setSyncBadge("保存失败", "amber");
+        setSyncBadge("保存失败", "warn");
       }
     }
 
-    function openVideoModal(fileName) {
+    function getActiveDayObj() {
+      return ((state && state.days) || []).find(d => d.day === activeDay);
+    }
+
+    function openVideoModal(idx) {
+      const dayObj = getActiveDayObj();
+      if (!dayObj || !dayObj.clips[idx]) return;
+      modalClipIdx = idx;
+      const clip = dayObj.clips[idx];
       const modal = document.getElementById("videoModal");
       const player = document.getElementById("modalPlayer");
-      const title = document.getElementById("modalTitle");
-      title.textContent = fileName;
-      player.src = `/api/video?file=${encodeURIComponent(fileName)}`;
+      document.getElementById("modalTitle").textContent = `#${idx + 1} · ${clip.fileName} (${clip.duration}s)`;
+      updateModalRangeHint();
+      player.src = `/api/video?file=${encodeURIComponent(clip.fileName)}`;
       modal.classList.remove("hidden");
       player.play().catch(() => {});
+    }
+
+    function updateModalRangeHint() {
+      const dayObj = getActiveDayObj();
+      if (!dayObj || modalClipIdx === null || !dayObj.clips[modalClipIdx]) return;
+      const c = dayObj.clips[modalClipIdx];
+      document.getElementById("modalRangeHint").textContent =
+        `已设区间: [${c.inPoint || '00:00'} - ${c.outPoint || fmtMMSS(c.duration)}]`;
+    }
+
+    document.getElementById("modalPlayer").addEventListener("timeupdate", function() {
+      document.getElementById("modalCurTime").textContent = fmtMMSS(this.currentTime);
+    });
+
+    function markModalPoint(field) {
+      const dayObj = getActiveDayObj();
+      if (!dayObj || modalClipIdx === null || !dayObj.clips[modalClipIdx]) return;
+      const player = document.getElementById("modalPlayer");
+      const val = fmtMMSS(player.currentTime);
+      dayObj.clips[modalClipIdx][field] = val;
+      updateModalRangeHint();
+      renderClips();
+      scheduleSave();
+    }
+
+    function resetModalPoints() {
+      const dayObj = getActiveDayObj();
+      if (!dayObj || modalClipIdx === null || !dayObj.clips[modalClipIdx]) return;
+      const c = dayObj.clips[modalClipIdx];
+      c.inPoint = "00:00";
+      c.outPoint = fmtMMSS(c.duration || 5);
+      updateModalRangeHint();
+      renderClips();
+      scheduleSave();
     }
 
     function closeVideoModal() {
@@ -133,7 +432,78 @@
       const player = document.getElementById("modalPlayer");
       player.pause();
       player.src = "";
+      modalClipIdx = null;
       modal.classList.add("hidden");
+    }
+
+    async function triggerOneClickRender() {
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        await saveToServer(false);
+      }
+      const modeVal = document.getElementById("optMode").value;
+      const scopeVal = document.getElementById("optScope").value;
+      const payload = {
+        title: document.getElementById("optTitle").value || "旅途漫游记",
+        day: scopeVal === "all" ? "all" : activeDay,
+        aspect: document.getElementById("optAspect").value,
+        vibe: document.getElementById("optVibe").value,
+        bgm_style: document.getElementById("optBgm").value,
+        mode: modeVal.startsWith("ai_") ? "auto" : "broll",
+        enable_vo: modeVal.startsWith("ai_vo"),
+        cover_style: modeVal.endsWith("_tri") ? "triptych" : (modeVal.endsWith("_none") ? "none" : "magazine"),
+        shot_dur: 3.0
+      };
+
+      const btn = document.getElementById("renderBtn");
+      btn.disabled = true;
+      document.getElementById("renderProgressBox").classList.remove("hidden");
+      document.getElementById("renderStatusText").textContent = "正在提交旅行成片任务...";
+      document.getElementById("renderProgressFill").style.width = "5%";
+
+      try {
+        const res = await fetch("/api/render", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          document.getElementById("renderStatusText").textContent = data.error || "启动失败";
+          btn.disabled = false;
+          return;
+        }
+        startStatusPolling();
+      } catch (err) {
+        document.getElementById("renderStatusText").textContent = "请求失败: " + err;
+        btn.disabled = false;
+      }
+    }
+
+    function startStatusPolling() {
+      if (pollTimer) clearInterval(pollTimer);
+      pollTimer = setInterval(async () => {
+        try {
+          const res = await fetch("/api/render/status");
+          if (!res.ok) return;
+          const st = await res.json();
+          const pct = Math.min(100, Math.max(4, Math.round((st.step / Math.max(1, st.total)) * 100)));
+          document.getElementById("renderProgressFill").style.width = `${pct}%`;
+          document.getElementById("renderPercentText").textContent = `${pct}%`;
+          document.getElementById("renderStatusText").textContent = st.message || "处理中...";
+
+          if (!st.running) {
+            clearInterval(pollTimer);
+            pollTimer = null;
+            document.getElementById("renderBtn").disabled = false;
+            if (!st.error) {
+              document.getElementById("renderProgressFill").style.width = "100%";
+              document.getElementById("renderPercentText").textContent = "100%";
+              await loadFromServer(true);
+            }
+          }
+        } catch (e) {}
+      }, 900);
     }
 
     function renderTabs() {
@@ -142,130 +512,138 @@
       container.innerHTML = days.map(d => {
         const isActive = d.day === activeDay;
         const clips = d.clips || [];
+        const keptCount = clips.filter(c => c.keep !== false).length;
         const describedCount = clips.filter(c => c.userDesc && c.userDesc.trim() !== "").length;
         return `
-          <button onclick="selectDay(${d.day})" class="px-4 py-2.5 rounded-t-lg text-xs font-semibold transition flex items-center gap-2 shrink-0 border-b-2 ${
-            isActive
-              ? 'border-amber-400 text-white bg-slate-900'
-              : 'border-transparent text-slate-400 hover:text-slate-200'
-          }">
-            <span>Day ${d.day} (${d.date || ''})</span>
-            <span class="px-1.5 py-0.5 rounded text-[11px] ${describedCount > 0 ? 'bg-indigo-900/80 text-indigo-200' : 'bg-slate-800 text-slate-400'}">
-              已标注 ${describedCount}/${clips.length}
+          <button onclick="selectDay(${d.day})" class="tab-btn ${isActive ? 'active' : ''}">
+            <span>Day ${d.day} (${escHtml(d.date)})</span>
+            <span class="badge" style="background:#1e293b; color:#cbd5e1; font-weight:500;">
+              选用 ${keptCount}/${clips.length}${describedCount ? ` · 备注 ${describedCount}` : ''}
             </span>
           </button>
         `;
       }).join("");
     }
 
+    function toggleAllKeep(flag) {
+      const dayObj = getActiveDayObj();
+      if (!dayObj) return;
+      (dayObj.clips || []).forEach(c => { c.keep = flag; });
+      renderDayHeader();
+      renderClips();
+      scheduleSave();
+    }
+
     function renderDayHeader() {
-      const dayObj = (state.days || []).find(d => d.day === activeDay);
+      const dayObj = getActiveDayObj();
       const container = document.getElementById("dayHeader");
       if (!dayObj) {
-        container.innerHTML = `<div class="text-xs text-slate-400">尚未扫描到视频片段，请先运行 <code>cinevlog scan --footage &lt;dir&gt;</code></div>`;
+        container.innerHTML = `<div class="muted">尚未发现视频素材，请先运行 <code>cinevlog scan --footage &lt;素材目录&gt;</code></div>`;
         return;
       }
       const clips = dayObj.clips || [];
-      const totalDur = clips.reduce((acc, c) => acc + (c.keep !== false ? (c.duration || 0) : 0), 0).toFixed(1);
+      const kept = clips.filter(c => c.keep !== false);
+      const totalDur = kept.reduce((acc, c) => acc + (Number(c.duration) || 0), 0).toFixed(1);
       container.innerHTML = `
-        <div class="space-y-1.5 flex-1">
-          <div class="flex items-center gap-2">
-            <input type="text" value="${dayObj.title || ''}" oninput="updateDayField('title', this.value)"
-              class="font-bold text-sm bg-transparent border-b border-transparent focus:border-indigo-500 focus:outline-none w-full max-w-lg text-white" />
-          </div>
-          <div class="text-xs text-slate-400">
-            <span>本日行程备注 / 总体印象：</span>
-            <input type="text" value="${dayObj.summary || ''}" oninput="updateDayField('summary', this.value)"
-              placeholder="写下这一天的整体路线、重点事件或剪辑风格期望..."
-              class="bg-slate-950 border border-slate-800 rounded px-2.5 py-1 text-xs text-slate-200 w-full max-w-2xl mt-1" />
-          </div>
+        <div style="flex:1; min-width:260px; display:flex; flex-direction:column; gap:7px;">
+          <input type="text" value="${escHtml(dayObj.title)}" oninput="updateDayField('title', this.value)"
+            style="font-weight:700; font-size:14px; background:transparent; border-color:transparent; padding:2px 4px;" />
+          <input type="text" value="${escHtml(dayObj.summary)}" oninput="updateDayField('summary', this.value)"
+            placeholder="✍️ 可选：写一句今天的整体路线或心情（如：上午逛古镇喝手冲，傍晚在海边等到了绝美橘子海落日）..." />
         </div>
-        <div class="text-xs text-slate-400 shrink-0 font-mono">
-          共 <span class="text-white font-bold">${clips.length}</span> 段 | 选用总长 <span class="text-amber-400 font-bold">${totalDur}s</span>
+        <div style="display:flex; flex-direction:column; align-items:flex-end; gap:7px;">
+          <div class="muted" style="font-family:monospace;">
+            已选 <strong style="color:#fff;">${kept.length}</strong>/${clips.length} 段 · 原始总长 <strong style="color:#fbbf24;">${totalDur}s</strong>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button onclick="toggleAllKeep(true)" class="btn btn-ghost">全选本日</button>
+            <button onclick="toggleAllKeep(false)" class="btn btn-ghost">清空选用</button>
+          </div>
         </div>
       `;
     }
 
     function renderClips() {
-      const dayObj = (state.days || []).find(d => d.day === activeDay);
+      const dayObj = getActiveDayObj();
       const clips = dayObj ? (dayObj.clips || []) : [];
       const container = document.getElementById("clipsContainer");
 
       if (clips.length === 0) {
-        container.innerHTML = `
-          <div class="bg-slate-900 border border-slate-800 rounded-xl p-8 text-center text-xs text-slate-400">
-            暂无视频片段。
-          </div>
-        `;
+        container.innerHTML = `<div class="card muted" style="text-align:center; padding:32px;">本日暂无视频片段。</div>`;
         return;
       }
 
-      container.innerHTML = clips.map((clip, idx) => `
-        <div class="bg-slate-900 border border-slate-800 rounded-xl p-4 flex flex-col md:flex-row gap-4 items-start">
-          <div class="relative w-full md:w-52 shrink-0 group cursor-pointer overflow-hidden rounded-lg bg-slate-950 border border-slate-800"
-               onclick="openVideoModal('${clip.fileName}')">
-            ${clip.thumb
-              ? `<img src="${clip.thumb}" class="w-full h-32 object-cover group-hover:opacity-80 transition" loading="lazy" />`
-              : `<div class="w-full h-32 flex items-center justify-center text-xs text-slate-500">点击预览视频</div>`
-            }
-            <div class="absolute inset-0 flex items-center justify-center bg-black/30 opacity-0 group-hover:opacity-100 transition">
-              <span class="px-2.5 py-1 rounded-full bg-indigo-600 text-white text-xs font-medium shadow">▶ 点击播放预览</span>
-            </div>
-            <span class="absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[11px] font-mono text-slate-200">
-              ${clip.duration}s | ${clip.sizeMB}MB
-            </span>
-            <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-indigo-600/90 text-[11px] font-mono font-bold text-white">
-              #${idx + 1} · ${clip.id}
-            </span>
-          </div>
-
-          <div class="flex-1 w-full space-y-2.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-              <span class="text-xs font-semibold text-indigo-300 font-mono">🕒 拍摄时间: ${clip.shotTime}</span>
-              <label class="flex items-center gap-1.5 text-xs text-slate-400 cursor-pointer">
-                <input type="checkbox" ${clip.keep !== false ? 'checked' : ''} onchange="updateClip(${idx}, 'keep', this.checked)" class="accent-indigo-500" />
-                <span>选用该片段</span>
-              </label>
-            </div>
-
-            <div class="text-[11px] font-mono text-slate-400 break-all">
-              文件: <span class="text-slate-300">${clip.sourceFile}</span>
-            </div>
-
-            <div class="grid grid-cols-1 md:grid-cols-12 gap-3 pt-1">
-              <div class="md:col-span-8">
-                <label class="block text-xs font-medium text-slate-200 mb-1">
-                  ✍️ 片段描述（画面地标 / 亮点 / 旁白要点）：
-                </label>
-                <textarea rows="2"
-                  oninput="updateClip(${idx}, 'userDesc', this.value)"
-                  placeholder="写下这段视频拍了什么或感受，AI 将据此生成口语化旁白与双语杂志字幕..."
-                  class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-indigo-500">${clip.userDesc || ''}</textarea>
+      container.innerHTML = clips.map((clip, idx) => {
+        const isKept = clip.keep !== false;
+        const isStar = Boolean(clip.star);
+        const isAudio = Boolean(clip.keepAudio);
+        const isPortrait = clip.orientation === "portrait" || (clip.height && clip.width && clip.height > clip.width);
+        return `
+          <div class="clip-card ${isKept ? '' : 'excluded'} ${isStar ? 'starred' : ''}">
+            <div class="thumb-box" onclick="openVideoModal(${idx})">
+              ${clip.thumb
+                ? `<img src="${escHtml(clip.thumb)}" loading="lazy" />`
+                : `<div style="height:100%; display:flex; align-items:center; justify-content:center;" class="muted">▶ 点击预览</div>`
+              }
+              <div class="thumb-play">
+                <span class="badge badge-amber" style="padding:5px 11px; font-size:12px;">▶ 预览 & 打点截取</span>
               </div>
-              <div class="md:col-span-4 space-y-2">
-                <div class="grid grid-cols-2 gap-2">
-                  <div>
-                    <label class="block text-[11px] text-slate-400 mb-1">保留入点 (In)</label>
-                    <input type="text" value="${clip.inPoint || '00:00'}" oninput="updateClip(${idx}, 'inPoint', this.value)"
-                      class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-slate-200" />
-                  </div>
-                  <div>
-                    <label class="block text-[11px] text-slate-400 mb-1">保留出点 (Out)</label>
-                    <input type="text" value="${clip.outPoint || ''}" oninput="updateClip(${idx}, 'outPoint', this.value)"
-                      class="w-full bg-slate-950 border border-slate-800 rounded px-2 py-1 text-xs font-mono text-slate-200" />
-                  </div>
+              <span class="badge tag-tl" style="background:rgba(99,102,241,0.92); color:#fff; font-family:monospace;">
+                #${idx + 1}
+              </span>
+              <span class="badge tag-tr ${isPortrait ? 'badge-portrait' : 'badge-landscape'}">
+                ${isPortrait ? '竖屏 9:16' : '横屏 16:9'}
+              </span>
+              <span class="tag-br">${clip.duration}s · ${clip.sizeMB}MB</span>
+            </div>
+
+            <div class="clip-body">
+              <div class="row-between" style="border-bottom:1px solid var(--border); padding-bottom:7px;">
+                <span style="font-size:12px; color:#cbd5e1; font-family:monospace;">
+                  🕒 ${escHtml(clip.shotTime)} · <span class="muted">${escHtml(clip.fileName)}</span>
+                </span>
+                <div class="pill-toggles">
+                  <label class="pill-check" title="优先选入片头高光蒙太奇并适当留足展示时长">
+                    <input type="checkbox" ${isStar ? 'checked' : ''} onchange="updateClip(${idx}, 'star', this.checked)" />
+                    <span>★ 高光镜头</span>
+                  </label>
+                  <label class="pill-check" title="保留镜头现场说话/笑声/海浪声，并自动压低背景音乐">
+                    <input type="checkbox" ${isAudio ? 'checked' : ''} onchange="updateClip(${idx}, 'keepAudio', this.checked)" />
+                    <span>🎙️ 保留现场原声</span>
+                  </label>
+                  <label class="pill-check">
+                    <input type="checkbox" ${isKept ? 'checked' : ''} onchange="updateClip(${idx}, 'keep', this.checked)" />
+                    <span>选用片段</span>
+                  </label>
                 </div>
+              </div>
+
+              <div class="clip-edit-grid">
                 <div>
-                  <label class="block text-[11px] text-slate-400 mb-0.5">🎬 AI 分镜 / CV 选窗结果:</label>
-                  <div class="text-xs text-indigo-300 bg-slate-950/60 border border-slate-800/80 rounded px-2.5 py-1.5 min-h-[28px]">
-                    ${clip.aiScenePlan ? clip.aiScenePlan : '<span class="text-slate-500">待运行 analyze / render 生成...</span>'}
+                  <label class="muted" style="display:block; margin-bottom:4px;">✍️ 随手记一句（拍了什么 / 当时的心情吐槽 → 自动变字幕或解说）：</label>
+                  <textarea rows="2" oninput="updateClip(${idx}, 'userDesc', this.value)"
+                    placeholder="例如：转角遇到一家超香的现烤可颂，配冰美式绝了！">${escHtml(clip.userDesc)}</textarea>
+                </div>
+                <div style="display:flex; flex-direction:column; gap:7px;">
+                  <div class="in-out-row">
+                    <div class="field">
+                      <label>入点 (In)</label>
+                      <input type="text" value="${escHtml(clip.inPoint || '00:00')}" oninput="updateClip(${idx}, 'inPoint', this.value)" style="font-family:monospace;" />
+                    </div>
+                    <div class="field">
+                      <label>出点 (Out)</label>
+                      <input type="text" value="${escHtml(clip.outPoint || '')}" oninput="updateClip(${idx}, 'outPoint', this.value)" style="font-family:monospace;" />
+                    </div>
+                  </div>
+                  <div class="muted" style="font-size:11px; background:var(--panel-alt); border:1px solid var(--border); border-radius:7px; padding:5px 8px;">
+                    ${clip.aiScenePlan ? escHtml(clip.aiScenePlan) : '💡 点击左侧缩略图可边看边点选出入点；未截取时将自动挑最稳片段'}
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
-      `).join("");
+        `;
+      }).join("");
     }
 
     function selectDay(day) {
@@ -274,7 +652,7 @@
     }
 
     function updateDayField(field, val) {
-      const dayObj = (state.days || []).find(d => d.day === activeDay);
+      const dayObj = getActiveDayObj();
       if (dayObj) {
         dayObj[field] = val;
         scheduleSave();
@@ -282,15 +660,19 @@
     }
 
     function updateClip(idx, field, val) {
-      const dayObj = (state.days || []).find(d => d.day === activeDay);
+      const dayObj = getActiveDayObj();
       if (dayObj && dayObj.clips[idx]) {
         dayObj.clips[idx][field] = val;
+        if (field === "keep" || field === "star") {
+          renderDayHeader();
+          renderClips();
+        }
         scheduleSave();
       }
     }
 
     function renderDayOutput() {
-      const dayObj = (state.days || []).find(d => d.day === activeDay);
+      const dayObj = getActiveDayObj();
       const box = document.getElementById("dayOutputBox");
       if (!dayObj || !dayObj.outputVideo) {
         box.classList.add("hidden");
@@ -298,25 +680,32 @@
       }
       box.classList.remove("hidden");
       const scenes = dayObj.scenes || [];
+      const coverHtml = dayObj.outputCover
+        ? `<a href="${escHtml(dayObj.outputCover)}" download class="btn btn-ghost">🖼 下载封面图</a>`
+        : "";
       box.innerHTML = `
-        <div class="flex flex-col lg:flex-row gap-5 items-start">
-          <div class="w-full lg:w-1/2 space-y-2">
-            <div class="flex items-center justify-between">
-              <span class="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-600 text-white">✓ Day ${dayObj.day} 电影级增稳成片已就绪</span>
-              <a href="${dayObj.outputVideo}" download class="text-xs text-indigo-300 hover:text-white underline">⬇ 下载成片 MP4</a>
+        <div class="output-grid">
+          <div style="display:flex; flex-direction:column; gap:9px;">
+            <div class="row-between">
+              <span class="badge badge-ok" style="font-size:12px; padding:4px 10px;">✓ 旅行成片已生成就绪</span>
+              <div style="display:flex; gap:8px;">
+                ${coverHtml}
+                <a href="${escHtml(dayObj.outputVideo)}" download class="btn btn-ghost">⬇ 下载成片 MP4</a>
+              </div>
             </div>
-            <video src="${dayObj.outputVideo}?t=${Date.now()}" controls class="w-full rounded-lg border border-slate-700 bg-black shadow-xl"></video>
+            <video src="${escHtml(dayObj.outputVideo)}?t=${Date.now()}" controls playsinline
+              style="width:100%; max-height:420px; border-radius:10px; background:#000; border:1px solid #334155;"></video>
           </div>
-          <div class="w-full lg:w-1/2 space-y-2">
-            <h3 class="text-xs font-bold text-indigo-300 uppercase tracking-wider">🎬 分镜时间轴 (${scenes.length} 幕)</h3>
-            <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <strong style="font-size:12.5px; color:#fde68a;">🎞️ 成片分镜时间轴 (${scenes.length} 个镜头)</strong>
+            <div class="scene-list">
               ${scenes.map(s => `
-                <div class="bg-slate-900/90 border border-slate-800 rounded-lg p-2.5 text-xs space-y-1">
-                  <div class="flex items-center justify-between text-indigo-300 font-mono">
-                    <span class="font-bold">#${s.order} · ${s.clipId} [${s.timeRange}]</span>
-                    <span class="text-[11px] text-slate-400">${s.tag || ''}</span>
+                <div class="scene-item">
+                  <div class="row-between" style="font-family:monospace; color:#93c5fd; font-size:11.5px;">
+                    <span>#${s.order} · ${escHtml(s.clipId)} [${escHtml(s.timeRange)}]</span>
+                    <span class="muted">${escHtml(s.tag)}</span>
                   </div>
-                  <div class="text-slate-100 font-medium">“${s.subtitle || ''}”</div>
+                  ${s.subtitle ? `<div style="margin-top:3px; color:#f8fafc;">“${escHtml(s.subtitle)}”</div>` : ''}
                 </div>
               `).join("")}
             </div>

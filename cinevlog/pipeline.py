@@ -9,18 +9,23 @@ Audio-Driven VO-Synced & Beat-Locked EDL Rendering Pipeline:
    and attach optional custom Magazine Cover (`attached_pic`).
 """
 
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import math
 import os
 import subprocess
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from .cv_engine import fmt_mmss
-from .models.music import generate_music_track
+from .models.music import generate_music_track, infer_style_bpm
 from .models.tts import get_audio_duration, synthesize_speech
-from .typography import render_cinematic_segment
+from .typography import (
+    get_vibe_filter_chain,
+    render_cinematic_segment,
+    resolve_aspect_dimensions,
+)
 
 
 def snap_to_beat(duration_sec: float, bpm: float = 120.0, min_sec: float = 2.0) -> float:
@@ -80,6 +85,48 @@ def _build_vo_timeline(
     return timeline
 
 
+def _merge_duck_windows(
+    windows: List[Tuple[float, float]],
+    merge_gap_sec: float = 0.85,
+) -> List[Tuple[float, float]]:
+    """Merge overlapping or closely spaced speech/live-audio windows to prevent BGM pumping."""
+    valid = sorted((max(0.0, float(s)), max(0.0, float(e))) for s, e in windows if float(e) > float(s))
+    if not valid:
+        return []
+    merged: List[List[float]] = [[valid[0][0], valid[0][1]]]
+    for s, e in valid[1:]:
+        if s <= merged[-1][1] + merge_gap_sec:
+            merged[-1][1] = max(merged[-1][1], e)
+        else:
+            merged.append([s, e])
+    return [(round(w[0], 3), round(w[1], 3)) for w in merged]
+
+
+def _build_smooth_duck_expr(
+    windows: List[Tuple[float, float]],
+    normal_vol: float = 0.48,
+    ducked_vol: float = 0.15,
+    attack_sec: float = 0.28,
+    release_sec: float = 0.45,
+) -> str:
+    """
+    Build a click-free FFmpeg frame-evaluated volume expression with smooth linear attack/release ramps.
+    """
+    merged = _merge_duck_windows(windows)
+    if not merged:
+        return f"{normal_vol:.3f}"
+    a = max(0.05, float(attack_sec))
+    r = max(0.05, float(release_sec))
+    terms = []
+    for s, e in merged:
+        s0 = s - a
+        e0 = e + r
+        terms.append(f"clip(min((t-({s0:.2f}))/{a:.2f},(({e0:.2f})-t)/{r:.2f}),0,1)")
+    duck_amt = f"min(1,{'+'.join(terms)})"
+    delta = normal_vol - ducked_vol
+    return f"{normal_vol:.3f}-{delta:.3f}*{duck_amt}"
+
+
 def render_edl_project(
     edl_data: Dict[str, Any],
     workspace_dir: str,
@@ -88,6 +135,7 @@ def render_edl_project(
     tts_backend: str = "auto",
     bgm_backend: str = "procedural",
     cover_jpg: Optional[str] = None,
+    progress_callback: Optional[Callable[[int, int, str], None]] = None,
 ) -> Dict[str, Any]:
     """
     Execute a complete declarative EDL JSON project into a finished cinematic MP4.
@@ -156,13 +204,19 @@ def render_edl_project(
                 clips_by_id[clip_id] = c
 
     bgm_style = str(edl_data.get("bgm_style", "tropical_120bpm"))
-    default_bpm = 96.0 if any(token in bgm_style.lower() for token in ("lofi", "96", "chill")) else 120.0
+    default_bpm = infer_style_bpm(bgm_style)
     bpm = float(edl_data.get("bpm", default_bpm))
     if not math.isfinite(bpm) or bpm <= 0:
         raise ValueError(f"EDL bpm must be positive and finite, got {bpm!r}")
     geo_prefix = str(edl_data.get("geo_prefix", "CINEVLOG 4K"))
-    width = int(edl_data.get("width", 1920))
-    height = int(edl_data.get("height", 1080))
+    aspect = edl_data.get("aspect")
+    width, height = resolve_aspect_dimensions(
+        aspect=aspect,
+        width=edl_data.get("width", 1920 if not aspect else None),
+        height=edl_data.get("height", 1080 if not aspect else None),
+    )
+    vibe = str(edl_data.get("vibe", "cinema")).lower().strip()
+    bg_fill = str(edl_data.get("bg_fill", "blur")).lower().strip()
     fps = int(edl_data.get("fps", 30))
     stabilize = bool(edl_data.get("stabilize", True))
 
@@ -243,17 +297,19 @@ def render_edl_project(
                 else:
                     shots[s_idx]["dur"] = round(max(0.5, needed - allocated), 2)
 
-    # 3. Render every shot with OpenCV stabilization & kinetic magazine HUD
-    seg_files: List[str] = []
+    # 3. Render every shot with OpenCV stabilization, Ken Burns drift & kinetic magazine HUD
     vo_timeline = _build_vo_timeline(shots, vo_durs, vo_wavs)
     scenes_summary: List[Dict[str, Any]] = []
+    shot_jobs: List[Dict[str, Any]] = []
+    live_audio_windows: List[Tuple[float, float]] = []
     cur_t = 0.0
 
     for idx, item in enumerate(shots):
         video_src = item.get("video")
         cid = item.get("cid", f"SHOT_{idx+1:02d}")
-        if not video_src and cid in clips_by_id:
-            video_src = clips_by_id[cid]["sourceFile"]
+        clip_meta = clips_by_id.get(cid, {})
+        if not video_src and clip_meta:
+            video_src = clip_meta.get("sourceFile")
         if not video_src:
             raise FileNotFoundError(f"Shot #{idx+1} ({cid}) missing 'video' path.")
         if not os.path.isabs(video_src):
@@ -263,32 +319,39 @@ def render_edl_project(
 
         dur = float(item.get("dur", 3.0))
         start_s = float(item.get("start", item.get("s", 0.0)))
-
         chap = tuple(item["chap"]) if item.get("chap") else None
         out_seg = os.path.join(temp_dir, f"seg_{idx:03d}.mp4")
-        print(f"[{idx+1}/{len(shots)}] Rendering {cid} @ {fmt_mmss(start_s)} ({dur:.2f}s) -> t={cur_t:.2f}s")
-        ok = render_cinematic_segment(
-            video_path=video_src,
-            start_sec=start_s,
-            target_dur=dur,
-            out_mp4=out_seg,
-            tag_text=item.get("tag", ""),
-            sub_text=item.get("sub", ""),
-            en_sub_text=item.get("en", ""),
-            chapter_info=chap,  # type: ignore
-            geo_prefix=geo_prefix,
-            speed_factor=float(item.get("speed", 1.0)),
-            white_flash=bool(item.get("flash", False)),
-            punch_in=bool(item.get("punch", False)),
-            stabilize=bool(item.get("stabilize", stabilize)),
-            width=width,
-            height=height,
-            fps=fps,
-        )
-        if not ok:
-            raise RuntimeError(f"Failed to decode/render shot #{idx+1}: {video_src}")
 
-        seg_files.append(out_seg)
+        keep_live_audio = bool(
+            item.get("keep_audio", item.get("keepAudio", clip_meta.get("keepAudio", False)))
+        )
+        explicit_amb = item.get("ambient_vol")
+        if explicit_amb is not None:
+            amb_vol = float(explicit_amb)
+        elif "HIGHLIGHT" in str(item.get("tag", "")).upper():
+            amb_vol = 0.0
+        elif keep_live_audio:
+            amb_vol = 1.0
+            live_audio_windows.append((cur_t, cur_t + dur))
+        else:
+            amb_vol = 0.18
+
+        default_drift = "none" if "HIGHLIGHT" in str(item.get("tag", "")).upper() else ("in" if idx % 2 == 0 else "out")
+        drift_val = str(item.get("drift", default_drift))
+
+        shot_jobs.append({
+            "idx": idx,
+            "cid": cid,
+            "video_src": video_src,
+            "start_s": start_s,
+            "dur": dur,
+            "cur_t": cur_t,
+            "out_seg": out_seg,
+            "item": item,
+            "chap": chap,
+            "amb_vol": amb_vol,
+            "drift": drift_val,
+        })
         scenes_summary.append({
             "order": idx + 1,
             "clipId": cid,
@@ -297,6 +360,49 @@ def render_edl_project(
             "subtitle": item.get("sub", ""),
         })
         cur_t += dur
+
+    total_shots = len(shot_jobs)
+    seg_files = [job["out_seg"] for job in shot_jobs]
+    requested_workers = int(edl_data.get("workers", min(4, max(1, (os.cpu_count() or 2) // 2))))
+    max_workers = max(1, min(total_shots, requested_workers))
+
+    def _render_job(job: Dict[str, Any]) -> None:
+        j_idx = job["idx"]
+        j_item = job["item"]
+        msg = f"[{j_idx+1}/{total_shots}] Rendering {job['cid']} @ {fmt_mmss(job['start_s'])} ({job['dur']:.2f}s) -> t={job['cur_t']:.2f}s"
+        print(msg)
+        if progress_callback:
+            progress_callback(j_idx + 1, total_shots, f"正在渲染镜头 {j_idx+1}/{total_shots}: {j_item.get('tag') or job['cid']}")
+        ok = render_cinematic_segment(
+            video_path=job["video_src"],
+            start_sec=job["start_s"],
+            target_dur=job["dur"],
+            out_mp4=job["out_seg"],
+            tag_text=j_item.get("tag", ""),
+            sub_text=j_item.get("sub", ""),
+            en_sub_text=j_item.get("en", ""),
+            chapter_info=job["chap"],  # type: ignore
+            geo_prefix=geo_prefix,
+            speed_factor=float(j_item.get("speed", 1.0)),
+            white_flash=bool(j_item.get("flash", False)),
+            punch_in=bool(j_item.get("punch", False)),
+            stabilize=bool(j_item.get("stabilize", stabilize)),
+            width=width,
+            height=height,
+            fps=fps,
+            ambient_vol=job["amb_vol"],
+            drift=job["drift"],
+            bg_fill=str(j_item.get("bg_fill", bg_fill)),
+        )
+        if not ok:
+            raise RuntimeError(f"Failed to decode/render shot #{j_idx+1}: {job['video_src']}")
+
+    if max_workers == 1:
+        for job in shot_jobs:
+            _render_job(job)
+    else:
+        with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            list(pool.map(_render_job, shot_jobs))
 
     total_dur = round(cur_t, 2)
 
@@ -327,16 +433,19 @@ def render_edl_project(
             bpm=bpm,
         )
 
-    # 6. Master Audio Mix (with optional 3-track VO Auto-Ducking)
+    # 6. Master Audio Mix & Travel Color Vibe Grading (with Smooth Auto-Ducking)
+    if progress_callback:
+        progress_callback(total_shots, total_shots, "正在进行氛围调色与平滑闪避母带混音...")
     mixed_mp4 = os.path.join(temp_dir, "master_mixed.mp4")
     fade_out_v = max(0.2, total_dur - 1.0)
     fade_out_a = max(0.2, total_dur - 1.5)
+    vibe_filter = get_vibe_filter_chain(vibe)
+    duck_windows: List[Tuple[float, float]] = list(live_audio_windows)
 
     if vo_timeline:
         vo_inputs: List[str] = []
         delay_filters: List[str] = []
         mix_labels: List[str] = []
-        duck_terms: List[str] = []
 
         for i, vt in enumerate(vo_timeline):
             vo_inputs.extend(["-i", vt["wav"]])
@@ -347,7 +456,7 @@ def render_edl_project(
                 f"[{i}:a]aformat=sample_rates=44100:channel_layouts=stereo,volume=1.75,adelay={delay_ms}|{delay_ms}[vo{i}]"
             )
             mix_labels.append(f"[vo{i}]")
-            duck_terms.append(f"between(t,{max(0.0, s-0.12):.2f},{e+0.18:.2f})")
+            duck_windows.append((s, e))
 
         full_vo_wav = os.path.join(temp_dir, "full_vo_master.wav")
         vo_filter = (
@@ -366,8 +475,7 @@ def render_edl_project(
             check=True,
         )
 
-        is_speaking_expr = "+".join(duck_terms)
-        bgm_vol_expr = f"if(gt({is_speaking_expr},0), 0.16, 0.48)"
+        bgm_vol_expr = _build_smooth_duck_expr(duck_windows, normal_vol=0.48, ducked_vol=0.15)
 
         cmd_final = [
             "ffmpeg", "-y", "-v", "error",
@@ -375,8 +483,8 @@ def render_edl_project(
             "-i", bgm_wav,
             "-i", full_vo_wav,
             "-filter_complex",
-            f"[0:v]eq=saturation=1.12:contrast=1.04:brightness=0.01,fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_v:.2f}:d=1.0[vout];"
-            f"[0:a]volume=0.35[orig];"
+            f"[0:v]{vibe_filter},fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_v:.2f}:d=1.0[vout];"
+            f"[0:a]volume=0.80[orig];"
             f"[1:a]volume='{bgm_vol_expr}':eval=frame,afade=t=in:st=0:d=0.5,afade=t=out:st={fade_out_a:.2f}:d=1.5[bgm_ducked];"
             f"[2:a]highpass=f=85,acompressor=threshold=-18dB:ratio=3.5:makeup=6dB,volume=1.35[vo_clean];"
             f"[orig][bgm_ducked][vo_clean]amix=inputs=3:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.96[aout]",
@@ -389,14 +497,19 @@ def render_edl_project(
             mixed_mp4,
         ]
     else:
+        bgm_vol_filter = (
+            f"volume='{_build_smooth_duck_expr(duck_windows, normal_vol=0.62, ducked_vol=0.18)}':eval=frame"
+            if duck_windows
+            else "volume=0.62"
+        )
         cmd_final = [
             "ffmpeg", "-y", "-v", "error",
             "-i", joined_mp4,
             "-i", bgm_wav,
             "-filter_complex",
-            f"[0:v]eq=saturation=1.12:contrast=1.04:brightness=0.01,fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_v:.2f}:d=1.0[vout];"
-            f"[0:a]volume=0.55[orig];"
-            f"[1:a]volume=0.65,afade=t=in:st=0:d=0.5,afade=t=out:st={fade_out_a:.2f}:d=1.5[bgm];"
+            f"[0:v]{vibe_filter},fade=t=in:st=0:d=0.4,fade=t=out:st={fade_out_v:.2f}:d=1.0[vout];"
+            f"[0:a]volume=0.85[orig];"
+            f"[1:a]{bgm_vol_filter},afade=t=in:st=0:d=0.5,afade=t=out:st={fade_out_a:.2f}:d=1.5[bgm];"
             f"[orig][bgm]amix=inputs=2:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.96[aout]",
             "-map", "[vout]", "-map", "[aout]",
             "-c:v", "libx264", "-preset", "fast", "-crf", "18",

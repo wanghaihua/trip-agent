@@ -2,6 +2,7 @@
 Unified Music / BGM generation interface:
 1. 'procedural' (Default, MIT license, commercial-safe): Pure-NumPy beat-accurate BGM synthesizer
    - 'tropical_120bpm': 120 BPM Tropical House with sidechain pump
+   - 'acoustic_108bpm': 108 BPM Sunny Acoustic Guitar & Indie Travel Folk
    - 'lofi_96bpm': 96 BPM Warm Rhodes Lo-Fi Chill
 2. 'baocut-yue2': Local YuE2 3B generative music model via BaoCut CLI (CC-BY-NC-4.0 non-commercial)
 """
@@ -12,8 +13,22 @@ import os
 import subprocess
 from typing import Any, Dict, Optional
 
-from ..bgm import generate_lofi_vlog_bgm, generate_upbeat_tropical_house_bgm
+from ..bgm import (
+    generate_acoustic_folk_bgm,
+    generate_lofi_vlog_bgm,
+    generate_upbeat_tropical_house_bgm,
+)
 from .registry import resolve_baocut_bin
+
+
+def infer_style_bpm(style: str) -> float:
+    """Return the natural default BPM for a named BGM style."""
+    s = (style or "").lower()
+    if any(token in s for token in ("lofi", "96", "chill")):
+        return 96.0
+    if any(token in s for token in ("acoustic", "folk", "guitar", "108", "daily")):
+        return 108.0
+    return 120.0
 
 
 def generate_music_track(
@@ -38,9 +53,13 @@ def generate_music_track(
         raise ValueError(f"BPM must be a positive finite number, got {bpm!r}.")
 
     if chosen == "procedural":
-        if "lofi" in style.lower() or "96" in style.lower() or "chill" in style.lower():
+        s_low = style.lower()
+        if any(token in s_low for token in ("lofi", "96", "chill")):
             effective_bpm = requested_bpm if requested_bpm is not None else 96.0
             generate_lofi_vlog_bgm(out_abs, duration_sec=duration_sec, bpm=effective_bpm)
+        elif any(token in s_low for token in ("acoustic", "folk", "guitar", "108", "daily")):
+            effective_bpm = requested_bpm if requested_bpm is not None else 108.0
+            generate_acoustic_folk_bgm(out_abs, duration_sec=duration_sec, bpm=effective_bpm)
         else:
             effective_bpm = requested_bpm if requested_bpm is not None else 120.0
             generate_upbeat_tropical_house_bgm(out_abs, duration_sec=duration_sec, bpm=effective_bpm)
